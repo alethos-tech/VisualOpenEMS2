@@ -31,8 +31,11 @@ import numpy as np
 
 from app.meshing.timing import courant_timestep
 
-#: A cell this close to the floor is not "below" it (float noise).
-FLOOR_TOL = 1e-9
+#: A cell this close to the floor is not "below" it.  CSXCAD stores grid
+#: lines as float32, so a nominal 1.0 mm cell can be 0.9999995 mm - a 1e-9
+#: tolerance would treat it as below the floor and remove a line that is
+#: already correct (measured on the WR-62 waveguide walls).
+FLOOR_TOL = 1e-6
 #: Tolerance when checking a neighbour ratio (relative).
 RATIO_TOL = 1e-6
 #: Bounded relaxation: the clamp at the floor can block an exact move.
@@ -211,7 +214,7 @@ def _split_above(
     for a, b in zip(seg, seg[1:]):
         cell = float(b) - float(a)
         k = int(math.ceil(cell / max_cell - 1e-12)) if cell > max_cell else 1
-        if floor > 0.0 and cell / k < floor:
+        if floor > 0.0 and cell / k < floor * (1.0 - FLOOR_TOL):
             k = max(1, int(cell / floor))
         for i in range(1, k):
             v = float(a) + cell * i / k
@@ -256,6 +259,9 @@ class AxisRepair:
     added: list[float] = field(default_factory=list)
     moved: list[tuple[float, float]] = field(default_factory=list)
     warning: str = ""
+    #: Repair family: "" for a critical-cell repair, "pec_interior" for the
+    #: app-side coarsening of a solid PEC box interior. Stored with the rule.
+    kind: str = ""
 
     @property
     def changed(self) -> bool:
@@ -281,13 +287,17 @@ class AxisRepair:
         u = unit_label(unit_m)
         out = [
             f"Region: {self.axis} = {self.lo:.6g} … {self.hi:.6g} {u}",
+        ]
+        if self.kind == "pec_interior":
+            out.append("  kind              : PEC interior coarsening")
+        out.extend([
             f"  floor (min cell)  : {self.floor:.6g} {u}",
             f"  lines             : {len(self.before)} -> {len(self.after)}"
             f"   (removed {len(self.removed)}, added {len(self.added)},"
             f" moved {len(self.moved)})",
             f"  min cell          : {self.min_before:.6g} -> {self.min_after:.6g} {u}",
             f"  cells             : {self.cells_before} -> {self.cells_after}",
-        ]
+        ])
         if self.removed:
             out.append(
                 "  removed lines     : "
@@ -725,6 +735,11 @@ def apply_mesh_repairs(
             axis = str(spec.get("axis", ""))
             if axis not in _AXES or lines[axis].size < 3:
                 continue
+            try:
+                expand = int(spec.get("expand", 1))
+            except (TypeError, ValueError):
+                expand = 1
+            expand = max(0, expand)
             rep = repair_axis(
                 lines[axis],
                 axis,
@@ -734,16 +749,18 @@ def apply_mesh_repairs(
                 ratio=ratio,
                 max_cell=max_cell,
                 protected=prot[axis],
-                expand=int(spec.get("expand", 1) if spec.get("expand") is not None else 1),
+                expand=expand,
             )
         except (TypeError, ValueError) as e:  # noqa: BLE001
             _say(f"  mesh repair skipped ({spec}): {e}")
             continue
         if rep is not None and rep.changed:
+            rep.kind = str(spec.get("kind", "") or "")
             apply_repairs(csx, [rep])
             lines[axis] = np.asarray(rep.after, dtype=float)
             applied.append(rep)
-            _say(f"  mesh repair: {rep.axis} {rep.lo:.6g}..{rep.hi:.6g} "
+            _label = "PEC interior" if rep.kind == "pec_interior" else "mesh repair"
+            _say(f"  {_label}: {rep.axis} {rep.lo:.6g}..{rep.hi:.6g} "
                  f"min {rep.min_before:.6g} -> {rep.min_after:.6g}")
 
     # 2) enforce the requested min cell size (opt-in, V2)
@@ -897,8 +914,10 @@ def repair_report(applied: Sequence[Any], unit_m: float = 0.001) -> list[str]:
         lo = float(_get(rep, "lo", 0.0) or 0.0)
         hi = float(_get(rep, "hi", 0.0) or 0.0)
         floor = float(_get(rep, "floor", 0.0) or 0.0)
+        kind = str(_get(rep, "kind", "") or "")
+        prefix = "PEC interior " if kind == "pec_interior" else ""
         out.append(
-            f"  {axis}: {lo:.6g}..{hi:.6g} {u} - floor {floor:.6g} {u}"
+            f"  {prefix}{axis}: {lo:.6g}..{hi:.6g} {u} - floor {floor:.6g} {u}"
         )
         removed = list(_get(rep, "removed", None) or [])
         if removed:

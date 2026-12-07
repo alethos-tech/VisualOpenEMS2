@@ -496,6 +496,58 @@ would enable them too.
 Full description: **F1 → "Mesh Repair"** (also the Help button in the repair
 preview and Help → "Mesh repair (critical cells)…").
 
+### 5.1.1 Coarsening PEC interiors (optional)
+
+**Mesh → Coarsen PEC interiors…** removes grid lines that lie **strictly inside
+a solid PEC box**. In FDTD, PEC is a boundary condition: fields do not enter, so
+cells inside the metal only cost runtime. The pass runs app-side **after**
+easyMesh, shows a preview first and stores `mesh_repairs` rules with
+`kind = "pec_interior"`; the solver script builds the same grid.
+
+**When a box is eligible:** the grid is global per axis — a line at `y = c` is
+used at every x/z. A line is therefore only removed when the PEC box covers the
+**full simulation domain in the other two axes**. Then the whole cross-section
+at that line is metal.
+
+- Waveguide wall (x/z full, 2 mm in y) → the y interval is eligible.
+- Enclosure floor (x/y full, 2 mm in z) → the z interval is eligible.
+- A PEC block in the middle of the air → **not** eligible; a global line there
+  would coarsen the air beside it. The dialog lists it under "Not eligible".
+- A box that fills the axis itself has no thickness to coarsen.
+
+**Usage:** first **Build Mesh** (Ctrl+M), then **Mesh → Coarsen PEC
+interiors…**, review the preview, choose the floor (default = *Max cell size*;
+higher = fewer cells, up to the hard cell limit, the smaller of *Max cell size*
+and λ/10), then **Apply repair**. **Mesh → Clear PEC interior rules** drops the
+rules; another **Build Mesh** restores the fine grid. A lower floor also needs
+Clear + Build, because the pass only removes lines and never adds them back
+inside a PEC.
+
+**Worked example: WR-62 hollow waveguide** (10 GHz, Max cell 1 mm):
+
+| | before | after (floor 1 mm) |
+|---|---|---|
+| y lines | 36; left wall 8 × 0.25 mm, right wall 2 × 1 mm | 30; both walls 2 × 1 mm |
+| z lines | 34; both walls 4 × 0.5 mm | 30; both walls 2 × 1 mm |
+| cells | 175,560 | 127,832 |
+| dt(CFL) | 0.5633 ps | 0.7182 ps |
+| runtime estimate | – | ~1.75× shorter |
+
+The walls' x intervals are **not** eligible (they do not cover the full y/z
+cross-section), so x stays at 153 lines. With "Skip solid metal wall gaps"
+already on, easyMesh produces the 2 × 1 mm y walls itself; the PEC pass then
+only coarsens z.
+
+**Not eligible / limits:** axis-aligned boxes only (Phase 1); cylinders,
+polygons and STL bodies are skipped. Cells inside PEC are still bounded by the
+hard max cell size — a 2 mm wall with Max cell 1 mm keeps two cells. To get a
+single 2 mm cell, set *Max cell size* in Mesh Parameters to ≥ 2 mm and run the
+pass again. Ports, dumps, NF2FF edges and manual lines are protected and stay;
+the PEC surfaces themselves are never moved. The pass changes runtime, not the
+physics — check the mesh report and dt afterwards and restart the simulation.
+
+Full description: **F1 → "PEC Interiors"** (also Help → "PEC interiors…").
+
 ### 5.2 Material / assignment
 
 ![Material](images/dialog_material.png)

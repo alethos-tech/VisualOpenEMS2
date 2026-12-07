@@ -93,6 +93,16 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
   so both walls of a hollow waveguide get the same cell size instead of one
   being refined to the minimum and the opposite one staying coarse. Off by
   default; existing projects keep their mesh.
+- **Coarsen PEC interiors (previewed action).** *Mesh → Coarsen PEC interiors…*
+  removes mesh lines strictly inside solid PEC boxes that cover the full domain
+  in the other two axes (waveguide walls, enclosure floors/blocks that fill the
+  cross-section). It is app-side, shows cells/dt/runtime before applying, keeps
+  ports/dumps/manual lines protected and stores `mesh_repairs` rules with
+  `kind="pec_interior"`, so Build Mesh and the solver script reproduce the grid.
+  In the WR-62 example the y walls become 2 × 1 mm, the z walls 2 × 1 mm,
+  cells drop from 175,560 to 127,832 and the estimated runtime is ~1.75×
+  shorter. Partial PEC blocks are skipped (a global grid line would coarsen the
+  air beside them); Phase 1 supports axis-aligned boxes.
 
 ### Changed
 
@@ -126,6 +136,11 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
   with `vtkRenderer.AddActor2D`, which VTK 9.7 no longer has; refreshing a
   field plot raised `AttributeError`. They now use `AddViewProp` /
   `RemoveViewProp`, available in every supported VTK version (>= 9.2).
+- **Repair floor vs. float32 grid lines.** CSXCAD stores grid lines as float32,
+  so a nominal 1 mm cell can be 0.9999995 mm. The repair floor tolerance was
+  1e-9 and treated such a cell as "below the floor", removing a line that was
+  already correct (e.g. a 2 × 1 mm waveguide wall became one 2 mm cell). The
+  tolerance is now 1e-6 and the split-above-max-cell pass uses it too.
 - **False "end criteria not met" warning.** openEMS 0.37 prints
   `end-criteria of -32.00dB reached after … timesteps` (without "was"); the
   report parser only accepted the older `was reached` wording. A converged run

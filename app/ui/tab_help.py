@@ -28,6 +28,7 @@ TAB_ORDER = [
     "Polarization & Phase Center",
     "Antenna Simulation",
     "Cylindrical Mesh",
+    "PEC Interiors",
     "Field Viewer",
     "Export & Interchange",
     "Solver Parameters",
@@ -755,6 +756,72 @@ Limits
     cell can be up to ~2x the floor (the report shows the real value).
   • Repair changes the mesh, not the physics: check the mesh report and the
     timestep before/after, and re-run the simulation after a repair.
+""",
+    "PEC Interiors": """PEC INTERIOR COARSENING — remove mesh lines inside solid metal
+
+What it is
+  Mesh → Coarsen PEC interiors… removes grid lines that lie strictly inside a
+  solid PEC box. FDTD represents PEC as a boundary: fields do not penetrate, so
+  cells inside the metal only cost runtime. The pass is app-side (after
+  easyMesh), previewed, and stores mesh_repairs rules with kind=pec_interior.
+
+Eligibility (important)
+  The grid is global per axis: a line at y=c is used at every x/z. A line can
+  only be removed when the PEC box spans the FULL simulation domain in the
+  other two axes. Then the whole transverse plane at that line is metal.
+  Examples:
+    • waveguide wall (full x/z cross-section, 2 mm thick in y) → the y interval
+      is eligible;
+    • enclosure floor (full x/y, 2 mm thick in z) → the z interval is eligible;
+    • a PEC block in the middle of the air → skipped: removing a line there
+      would coarsen the air beside it;
+    • a box that fills the full axis itself has no thickness to coarsen.
+
+Usage
+  1. Build Mesh (Ctrl+M) — the action needs a built grid.
+  2. Mesh → Coarsen PEC interiors…
+  3. The preview lists eligible intervals, skipped boxes, removed lines, cells,
+     dt(CFL) and the expected runtime.
+  4. Floor = minimum cell inside the PEC. Default = project Max cell size.
+     Raise it (up to the hard cell limit, the smaller of Max cell size and
+     λ/10) for fewer cells.
+  5. Apply repair stores one mesh_repairs rule per interval and applies it to
+     the current grid. Build Mesh and the solver script reproduce it.
+  6. Mesh → Clear PEC interior rules drops the rules; Build Mesh restores the
+     fine grid. Lowering the floor also needs Clear + Build: the pass only
+     removes lines, it never adds them back inside a PEC.
+
+Worked example: WR-62 hollow waveguide (10 GHz, Max cell 1 mm)
+  Before: y 36 lines — left wall 8 × 0.25 mm, right wall 2 × 1 mm; z 34 lines,
+  both walls 4 × 0.5 mm; 175560 cells, dt 0.5633 ps.
+  After (floor 1 mm): y wall −2…0 becomes 2 × 1 mm, 15.7988…17.7988 is already
+  2 × 1 mm, both z walls become 2 × 1 mm; y 30, z 30 lines; 127832 cells,
+  dt 0.7182 ps — about 1.75× shorter estimated runtime.
+  Not eligible: the wall boxes' x intervals do not span the full y/z
+  cross-section, so x stays at 153 lines. With "Skip solid metal wall gaps"
+  already on, easyMesh produces the 2 × 1 mm y walls; the PEC pass then only
+  coarsens z.
+
+Examples of what is skipped
+  • a 10 × 5 × 4 mm PEC block in the middle of the domain: all three axes are
+    shared with air, so there is no eligible interval — the dialog lists it
+    under "Not eligible".
+  • a PEC sheet (zero thickness): nothing to coarsen.
+  • a cylinder: Phase 1 supports axis-aligned boxes only.
+
+Protection
+  Ports, dumps, NF2FF edges and manual mesh lines are authored coordinates; a
+  line at the same coordinate stays even if it lies inside the PEC region. The
+  PEC faces themselves always stay, so the metal boundary is unchanged.
+
+Limits
+  • Only axis-aligned boxes (Phase 1).
+  • Cells inside PEC are still bounded by the hard max cell size; a 2 mm wall
+    with Max cell 1 mm keeps 2 cells. To get one 2 mm cell, raise Max cell size
+    (Mesh Parameters) to ≥ 2 mm, then run the pass again.
+  • The pass only coarsens; to undo, Clear PEC interior rules and Build Mesh.
+  • It changes runtime, not the physics: the PEC surface and every field region
+    keep their lines. Verify dt and the mesh report after applying.
 """,
     "Cylindrical Mesh": """CYLINDRICAL MESH — openEMS CoordSystem=1 (rho/phi/z)
 

@@ -508,6 +508,62 @@ Rechtsklick-Menü aktiv wären.
 Ausführliche Beschreibung: **F1 → „Mesh Repair"** (auch Help-Knopf im
 Reparatur-Dialog und Help → „Mesh repair (critical cells)…").
 
+### 5.1.1 PEC-Innenräume vergrößern (optional)
+
+**Mesh → Coarsen PEC interiors…** entfernt Gitterlinien, die **strikt im
+Inneren eines massiven PEC-Kastens** liegen. Im FDTD ist PEC eine Randbedingung:
+Das Feld dringt nicht ein, Zellen im Metall kosten nur Laufzeit. Der Lauf
+erfolgt app-seitig **nach** easyMesh, zeigt vorher eine Vorschau und speichert
+`mesh_repairs`-Regeln mit `kind = "pec_interior"`; das Solver-Skript baut
+dasselbe Gitter.
+
+**Wann ein Kasten geeignet ist:** Das Gitter ist pro Achse global – eine Linie
+bei `y = c` wird an jedem x/z verwendet. Deshalb wird eine Linie nur entfernt,
+wenn der PEC-Kasten in den **anderen beiden Achsen das volle Simulationsgebiet**
+abdeckt. Dann ist die gesamte Querschnittsfläche an dieser Linie Metall.
+
+- Hohlleiterwand (x/z voll, 2 mm in y) → y-Intervall geeignet.
+- Gehäuseboden (x/y voll, 2 mm in z) → z-Intervall geeignet.
+- PEC-Block mitten im Luftraum → **nicht** geeignet; eine globale Linie dort
+  würde auch die Luft daneben vergröbern. Der Dialog listet ihn unter
+  „Not eligible“.
+- Ein Kasten, der die Achse selbst voll ausfüllt, hat keine Dicke zu vergröbern.
+
+**Bedienung:** erst **Build Mesh** (Strg+M), dann **Mesh → Coarsen PEC
+interiors…**, Vorschau prüfen, Floor wählen (Standard = *Max cell size*;
+höher = weniger Zellen, maximal bis zur harten Zellgrenze aus *Max cell size*
+und λ/10), **Apply repair**. **Mesh → Clear PEC interior rules** entfernt die
+Regeln; ein erneutes **Build Mesh** stellt das feine Gitter wieder her. Ein
+kleinerer Floor braucht ebenfalls Clear + Build, weil der Lauf nur entfernt und
+innerhalb des PEC keine Linien zurückfügt.
+
+**Beispiel WR-62-Hohlleiter** (10 GHz, Max cell 1 mm):
+
+| | vorher | nachher (Floor 1 mm) |
+|---|---|---|
+| y-Linien | 36; linke Wand 8 × 0,25 mm, rechte Wand 2 × 1 mm | 30; beide Wände 2 × 1 mm |
+| z-Linien | 34; beide Wände 4 × 0,5 mm | 30; beide Wände 2 × 1 mm |
+| Zellen | 175 560 | 127 832 |
+| dt(CFL) | 0,5633 ps | 0,7182 ps |
+| Laufzeit-Schätzung | – | ~1,75× kürzer |
+
+Die x-Intervalle der Wände sind **nicht** geeignet (sie decken die y/z-
+Querschnittsfläche nicht voll ab); x bleibt bei 153 Linien. Ist
+„Skip solid metal wall gaps“ bereits aktiv, liefert easyMesh die 2 × 1 mm
+y-Wände schon selbst; der PEC-Lauf vergröbert dann nur noch z.
+
+**Nicht geeignet / Grenzen:** Nur achsparallele Boxen (Phase 1); Zylinder,
+Polygone und STL-Körper werden übersprungen. Zellen im PEC bleiben durch die
+harte Maximalzelle begrenzt – eine 2-mm-Wand mit Max cell 1 mm behält zwei
+Zellen. Für eine einzige 2-mm-Zelle *Max cell size* in den Mesh Parameters auf
+≥ 2 mm setzen und den Lauf wiederholen. Ports, Dumps, NF2FF-Ränder und manuelle
+Linien sind geschützt und bleiben stehen; die PEC-Oberflächen selbst werden
+nie verschoben. Der Lauf ändert nur die Laufzeit, nicht die Physik – danach
+Mesh-Bericht und dt prüfen und die Simulation neu starten.
+
+Ausführliche Beschreibung: **F1 → „PEC Interiors"** (auch Help → „PEC
+interiors…").
+
 ### 5.2 Material / Assignment
 
 ![Material](images/dialog_material.png)

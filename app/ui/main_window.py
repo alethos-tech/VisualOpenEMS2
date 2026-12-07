@@ -1900,6 +1900,23 @@ class MainWindow(QMainWindow):
             bool(getattr(self.project.mesh, "enforce_min_cellsize", False))
         )
         mmenu.addSeparator()
+        add_action(
+            mmenu,
+            "Coarsen PEC interiors…",
+            slot=self._on_coarsen_pec_interiors,
+            tip="Preview/remove mesh lines inside solid PEC boxes that span the "
+            "full domain in the other two axes (e.g. waveguide walls). A grid "
+            "line is global, so partial PEC blocks are skipped. Stores "
+            "mesh_repairs rules; needs a built mesh.",
+        )
+        add_action(
+            mmenu,
+            "Clear PEC interior rules",
+            slot=self._on_clear_pec_interior_rules,
+            tip="Remove the stored PEC interior coarsening rules. The current "
+            "grid keeps its lines until you click Build Mesh again.",
+        )
+        mmenu.addSeparator()
         add_action(mmenu, "Mesh Report", slot=self._show_mesh_report_tab)
         add_action(
             mmenu,
@@ -2260,6 +2277,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             hmenu,
+            "PEC interiors…",
+            slot=lambda: show_tab_help(self, "PEC Interiors"),
+        )
+        add_action(
+            hmenu,
             "Polarization / phase center…",
             slot=lambda: show_tab_help(self, "Polarization & Phase Center"),
         )
@@ -2548,6 +2570,29 @@ class MainWindow(QMainWindow):
             )
             act.blockSignals(False)
         self._sync_critical_menu()
+
+    def _on_coarsen_pec_interiors(self) -> None:
+        """Mesh menu: preview/apply coarsening of solid PEC box interiors."""
+        viewer = getattr(self, "mesh_viewer", None)
+        if viewer is None or getattr(viewer, "_csx", None) is None:
+            self._log("PEC interiors: build the mesh first")
+            return
+        self._show_mesh_viewer()
+        viewer.coarsen_pec_interiors()
+
+    def _on_clear_pec_interior_rules(self) -> None:
+        """Mesh menu: drop stored PEC interior rules (rebuild to refine)."""
+        viewer = getattr(self, "mesh_viewer", None)
+        if viewer is None:
+            return
+        removed = viewer.clear_pec_interior_rules()
+        if removed:
+            self._log(
+                f"PEC interiors: {removed} rule(s) cleared - click Build Mesh "
+                "to regenerate the grid"
+            )
+        else:
+            self._log("PEC interiors: no stored PEC interior rules")
 
     def _on_repair_critical_cells(self) -> None:
         """Mesh menu: preview/repair the worst open critical cell (V1/V3)."""

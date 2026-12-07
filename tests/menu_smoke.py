@@ -111,7 +111,9 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _labels(add) == [
         "Box\u2026",
         "Cylinder\u2026",
+        "Cylindrical Shell\u2026",
         "Sphere\u2026",
+        "Spherical Shell\u2026",
         "Lumped Element (R/L/C)\u2026",
         "Polygon\u2026",
         "Extruded Polygon\u2026",
@@ -134,6 +136,8 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _find(_menu("Mesh"), "Build Mesh").shortcut().toString() == "Ctrl+M"
     assert _find(_menu("Mesh"), "Rebuild from scratch\u2026") is not None
     assert _find(_menu("Mesh"), "Delete Mesh\u2026") is not None
+    assert _find(_menu("Mesh"), "Coarsen PEC interiors\u2026") is not None
+    assert _find(_menu("Mesh"), "Clear PEC interior rules") is not None
     assert _find(_menu("Mesh"), "New Scene (no mesh)\u2026") is not None
     assert _find(_menu("Mesh"), "Export CSX XML\u2026") is not None
     assert _find(_menu("Mesh"), "Export grid (JSON)\u2026") is not None
@@ -169,6 +173,7 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _find(_menu("View"), "Project / Geometry Panel").shortcut().toString() == "Ctrl+B"
     assert _find(_menu("Help"), "Help for Current Tab").shortcut().toString() == "F1"
     assert _find(_menu("Help"), "Mesh repair (critical cells)\u2026") is not None
+    assert _find(_menu("Help"), "PEC interiors\u2026") is not None
     assert _find(_menu("Help"), "Polarization / phase center\u2026") is not None
     assert _find(_menu("Help"), "Export / interchange (STEP, grid, VTK)\u2026") is not None
     assert _find(_menu("Geometry"), "Delete Selected").shortcut().toString() == "Del"

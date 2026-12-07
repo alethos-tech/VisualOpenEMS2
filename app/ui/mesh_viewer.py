@@ -3064,6 +3064,138 @@ class MeshGeometryViewer(QWidget):
         elif action.startswith("source:"):
             self.critical_source_requested.emit(cell, action.split(":", 1)[1])
 
+    def coarsen_pec_interiors(self) -> None:
+        """Preview/apply app-side coarsening of solid PEC box interiors."""
+        from PySide6.QtWidgets import QDialog
+
+        from app.meshing.pec_interior import (
+            default_floor,
+            format_scan,
+            plan_pec_interior_repairs,
+        )
+        from app.meshing.repair import apply_repairs, preview
+        from app.meshing.rules import compute_targets
+        from app.ui.repair_dialog import RepairDialog
+
+        mesh = self._mesh_spec()
+        project = getattr(self, "_project", None)
+        if mesh is None or self._csx is None or project is None:
+            return
+        build_mesh = (
+            project.effective_mesh()
+            if hasattr(project, "effective_mesh")
+            else mesh
+        )
+        lines = {ax: self._axis_grid_lines(ax) for ax in "xyz"}
+        if any(len(vals) < 2 for vals in lines.values()):
+            return
+        unit_m = float(build_mesh.unit_to_meters())
+        unit = str(getattr(build_mesh, "drawing_unit", "mm") or "mm")
+        targets = compute_targets(build_mesh)
+        max_floor = float(getattr(targets, "max_cell_units", 0.0) or 0.0)
+        if max_floor <= 0.0:
+            return
+        start_floor = max(1e-9, default_floor(build_mesh, targets))
+        ratio = float(build_mesh.effective_max_grading_ratio())
+        protected = {ax: self._protected_lines(ax) for ax in "xyz"}
+
+        def make(floor: float) -> tuple[str, bool]:
+            plan = plan_pec_interior_repairs(
+                lines,
+                project,
+                self._primitives,
+                floor=floor,
+                ratio=ratio,
+                max_cell=max_floor,
+                protected=protected,
+            )
+            text = [format_scan(plan.scan, unit_m), ""]
+            if not plan.changed:
+                text.append(
+                    "Nothing to remove at this floor. Lower the floor, or "
+                    "clear stored PEC interior rules and rebuild to refine again."
+                )
+                return "\n".join(text), False
+            text.append(
+                "Intervals already at the floor are left unchanged; the preview "
+                "below lists the ones that can still be coarsened."
+            )
+            text.append(preview(plan.repairs, lines, unit_m).text())
+            text.append("")
+            text.append(
+                "Apply stores one mesh_repairs rule per interval; Build Mesh "
+                "and the solver script then reproduce the same grid."
+            )
+            return "\n".join(text), True
+
+        dlg = RepairDialog(
+            self,
+            title="Coarsen PEC interiors",
+            floor=start_floor,
+            floor_min=0.0,
+            floor_max=max_floor,
+            unit=unit,
+            preview_fn=make,
+            note=(
+                "Removes mesh lines strictly inside solid PEC boxes that span "
+                "the full domain in the other two axes (e.g. a waveguide "
+                "wall). A grid line is global, so boxes that only fill part "
+                "of the cross-section are skipped. Default = project Max cell "
+                "size; raise it up to the hard cell limit (the smaller of Max "
+                "cell size and lambda/10) for fewer cells. Protected "
+                "ports/dumps/manual lines stay."
+            ),
+            help_topic="PEC Interiors",
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        plan = plan_pec_interior_repairs(
+            lines,
+            project,
+            self._primitives,
+            floor=dlg.floor_value(),
+            ratio=ratio,
+            max_cell=max_floor,
+            protected=protected,
+        )
+        if not plan.changed:
+            return
+        apply_repairs(self._csx, plan.repairs)
+        rules = [
+            dict(r)
+            for r in (getattr(mesh, "mesh_repairs", None) or [])
+            if str(r.get("kind", "") or "") != "pec_interior"
+        ]
+        rules.extend(plan.rule_specs())
+        mesh.mesh_repairs = rules
+        for interval, _rep in plan.entries:
+            self._critical = [
+                c
+                for c in self._critical
+                if not self._mark_inside(c, interval.axis, interval.lo, interval.hi)
+            ]
+        self.critical_cells_changed.emit()
+        self._refresh_editor()
+        try:
+            self._redraw()
+        except Exception:  # noqa: BLE001 - a redraw must not lose the repair
+            pass
+        self.mesh_edited.emit()
+
+    def clear_pec_interior_rules(self) -> int:
+        """Drop stored PEC interior rules; Build Mesh regenerates the grid."""
+        from app.meshing.pec_interior import (
+            clear_pec_interior_rules as _clear,
+        )
+
+        mesh = self._mesh_spec()
+        if mesh is None:
+            return 0
+        removed = _clear(mesh)
+        if removed:
+            self.mesh_edited.emit()
+        return removed
+
     def _critical_repair(self, cell) -> None:
         """Plan, preview and apply a local re-spacing of this region (V1)."""
         from PySide6.QtWidgets import QDialog
