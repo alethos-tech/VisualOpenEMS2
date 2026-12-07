@@ -44,6 +44,15 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Fixed
 
+- **Window froze for minutes on the first 3D view.** Showing the Field
+  Viewer or the 3D Design view, and converting field dumps after a run, ran
+  `import vtk` on the GUI thread. That loads every VTK module (about 160
+  modules, some 300 MB of DLLs); on Windows with on-access antivirus scanning
+  it took well over five minutes, and the window showed "not responding". The
+  app now loads only the VTK modules it uses (`app/vtk_lite.py`, about 0.3 s),
+  with a fallback to the full package for any class outside that set.
+  `tests/test_vtk_lite.py` checks that every VTK class used under `app/` is
+  covered and that the full package is never imported.
 - **False "end criteria not met" warning.** openEMS 0.37 prints
   `end-criteria of -32.00dB reached after … timesteps` (without "was"); the
   report parser only accepted the older `was reached` wording. A converged run

@@ -313,8 +313,10 @@ def dump_to_vtr(
     as well. Raises ``ValueError`` for an empty/degenerate dump (no mesh or no
     field data).
     """
-    import vtk
-    from vtk.util import numpy_support as ns
+    from app.vtk_lite import load as _load_vtk
+    from vtkmodules.util import numpy_support as ns
+
+    vtk = _load_vtk()
 
     h5_path = Path(h5_path)
     x, y, z, field = read_dump_arrays(h5_path)
@@ -457,8 +459,10 @@ def dump_series_to_vtr(
     import json
 
     import h5py
-    import vtk
-    from vtk.util import numpy_support as ns
+    from app.vtk_lite import load as _load_vtk
+    from vtkmodules.util import numpy_support as ns
+
+    vtk = _load_vtk()
 
     h5_path = Path(h5_path)
     stride = max(1, int(step_stride))
