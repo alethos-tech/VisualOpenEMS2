@@ -86,6 +86,16 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
   **Save full log…** for the complete buffer. **Auto-scroll** and
   **Timestamps** are compact check boxes too, and a new **Word wrap** check box
   wraps long lines at the panel width; the wrap setting is remembered.
+- **Skip waveguide port box gaps (opt-in).** New checkbox in *Mesh Parameters*:
+  easyMesh no longer fills the thickness of a rectangular/circular waveguide
+  port box (e.g. a 2 mm `RectWGPort`) as if it were a metal slot. Only the port
+  planes need grid lines; the old behavior created a 0.286 mm feed band and a
+  long grading transition in front of the port. In the WR-62 example the x
+  minimum cell grows 0.332 → 0.600 mm, dt(CFL) 0.5633 → 0.6216 ps (+10.3 %),
+  and with coarsened walls 0.7182 → 0.8528 ps (+18.7 %); cells drop by ~1.3 %.
+  Lumped/MSL ports are not affected. Off by default; existing projects keep
+  their mesh. Help → "Waveguide Port Gaps" documents the mechanism and the
+  easyMesh-upstream integration point.
 - **Skip solid metal wall gaps (opt-in).** New checkbox in *Mesh Parameters*:
   easyMesh no longer refines the thickness of one solid metal primitive (e.g.
   a 2 mm waveguide wall) as if it were a slot. It also treats a metal box edge

@@ -2282,6 +2282,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             hmenu,
+            "Waveguide port gaps…",
+            slot=lambda: show_tab_help(self, "Waveguide Port Gaps"),
+        )
+        add_action(
+            hmenu,
             "Polarization / phase center…",
             slot=lambda: show_tab_help(self, "Polarization & Phase Center"),
         )

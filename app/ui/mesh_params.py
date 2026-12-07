@@ -291,6 +291,16 @@ class MeshParamsPanel(QWidget):
             "edge wins over a coincident port outline. Off (default): old\n"
             "easyMesh behaviour."
         )
+        self.chk_port_gaps = QCheckBox("Skip waveguide port box gaps")
+        self.chk_port_gaps.setChecked(False)
+        self.chk_port_gaps.setToolTip(
+            "Do not fill the thickness of a rectangular/circular waveguide port\n"
+            "box (e.g. a 2-mm RectWGPort) as if it were a metal slot. Only the\n"
+            "port planes need grid lines; refining the box to Min cell size adds\n"
+            "a dense feed band and a long grading transition in front of the\n"
+            "port. Lumped/MSL ports are not affected. Off (default): old\n"
+            "easyMesh behaviour."
+        )
         self.chk_graded_transitions = QCheckBox(
             "Refine mesh at metal interfaces (graded)"
         )
@@ -354,6 +364,7 @@ class MeshParamsPanel(QWidget):
         fm.addRow(self.chk_arc)
         fm.addRow(self.chk_edges)
         fm.addRow(self.chk_solid_walls)
+        fm.addRow(self.chk_port_gaps)
         fm.addRow(self.chk_graded_transitions)
         fm.addRow(self.chk_align_coords)
         fm.addRow(self.chk_diag_sources)
@@ -538,6 +549,7 @@ class MeshParamsPanel(QWidget):
         self.chk_arc.toggled.connect(self._on_changed)
         self.chk_edges.toggled.connect(self._on_changed)
         self.chk_solid_walls.toggled.connect(self._on_changed)
+        self.chk_port_gaps.toggled.connect(self._on_changed)
         self.chk_graded_transitions.toggled.connect(self._on_changed)
         self.chk_align_coords.toggled.connect(self._on_changed)
         self.chk_diag_sources.toggled.connect(self._on_changed)
@@ -901,6 +913,9 @@ class MeshParamsPanel(QWidget):
         self.chk_solid_walls.setChecked(
             bool(getattr(m, "skip_solid_metal_wall_gaps", False))
         )
+        self.chk_port_gaps.setChecked(
+            bool(getattr(m, "skip_waveguide_port_gaps", False))
+        )
         self.chk_graded_transitions.setChecked(
             bool(getattr(m, "add_graded_mesh_lines_at_material_transitions", False))
         )
@@ -940,6 +955,7 @@ class MeshParamsPanel(QWidget):
         m.use_arc_detection = self.chk_arc.isChecked()
         m.handle_closely_placed_edges = self.chk_edges.isChecked()
         m.skip_solid_metal_wall_gaps = self.chk_solid_walls.isChecked()
+        m.skip_waveguide_port_gaps = self.chk_port_gaps.isChecked()
         m.add_graded_mesh_lines_at_material_transitions = self.chk_graded_transitions.isChecked()
         m.align_coordinates = self.chk_align_coords.isChecked()
         m.diagnose_cell_sources = self.chk_diag_sources.isChecked()

@@ -174,6 +174,7 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _find(_menu("Help"), "Help for Current Tab").shortcut().toString() == "F1"
     assert _find(_menu("Help"), "Mesh repair (critical cells)\u2026") is not None
     assert _find(_menu("Help"), "PEC interiors\u2026") is not None
+    assert _find(_menu("Help"), "Waveguide port gaps\u2026") is not None
     assert _find(_menu("Help"), "Polarization / phase center\u2026") is not None
     assert _find(_menu("Help"), "Export / interchange (STEP, grid, VTK)\u2026") is not None
     assert _find(_menu("Geometry"), "Delete Selected").shortcut().toString() == "Del"
@@ -381,9 +382,12 @@ def test_mesh_params_dialog() -> None:
     assert dlg.panel.chk_graded_transitions.isChecked()
     assert not dlg.panel.chk_solid_walls.isChecked()
     dlg.panel.chk_solid_walls.setChecked(True)
+    assert not dlg.panel.chk_port_gaps.isChecked()
+    dlg.panel.chk_port_gaps.setChecked(True)
     dlg.btn_apply.click()
     assert w.project.mesh.mesh_profile == "pcb"
     assert w.project.mesh.skip_solid_metal_wall_gaps is True
+    assert w.project.mesh.skip_waveguide_port_gaps is True
     assert abs(float(w.project.mesh.min_cellsize) - _min) < 1e-9, (
         w.project.mesh.min_cellsize,
         _min,

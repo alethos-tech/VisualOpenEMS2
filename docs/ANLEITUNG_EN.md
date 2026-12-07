@@ -548,6 +548,54 @@ physics — check the mesh report and dt afterwards and restart the simulation.
 
 Full description: **F1 → "PEC Interiors"** (also Help → "PEC interiors…").
 
+### 5.1.2 Do not refine waveguide port boxes as slots (optional)
+
+**Mesh Parameters → "Skip waveguide port box gaps"** (default: off) stops
+easyMesh from filling the **thickness of a waveguide-port box** (e.g. a 2 mm
+`RectWGPort`) like a metal slot with `min_cellsize`. Only the port planes need
+to be on grid lines; the 2 mm thickness is not a physical gap.
+
+**What happens without the switch (WR-62):** `mesh_small_gaps()` fills the port
+box `x = -50 … -48` with 7 cells of 0.2857 mm. `SmoothMeshLines` then grades
+from that fine band outwards; on the PML/air side (0.9115 mm cells) this creates
+the visible sequence `-50.332, -50.756, -51.297, -51.986, -52.865 …`
+(0.33–0.91 mm). On the guide side the 1.0 mm max-cell cap hides most of it, so
+the mesh looks asymmetric around the port.
+
+**WR-62 example** (Min cell 0.25 mm, Max cell 1.0 mm):
+
+| | off | on |
+|---|---|---|
+| x min cell | 0.332 mm | 0.600 mm |
+| x lines | 153 | 151 |
+| cells | 175,560 | 173,250 |
+| dt(CFL) | 0.5633 ps | 0.6216 ps (+10.3 %) |
+
+With the walls already coarsened (**"Skip solid metal wall gaps"** on):
+dt 0.7182 → **0.8528 ps** (+18.7 %). Accuracy is unchanged: 1.0 mm is already
+~λg/95 at 10 GHz; the 0.286 mm feed refinement is over-resolution. The port
+planes `-50` and `-48` stay on the grid and the port validator reports no
+alignment error.
+
+**What exactly is skipped:** only gaps where **all** edges at both coordinates
+are waveguide ports (`openEMS.ports.WaveguidePort`, i.e. `RectWGPort`/
+`CircWGPort`). A coincident metal face disables the skip. Lumped and MSL ports
+are never skipped because their gap can be a real feed gap. The z branch of
+`mesh_small_gaps()` uses the same check.
+
+**Upstream note for easyMesh:** in `easyMesh/meshingUtils.py`,
+`mesh_small_gaps()` should read `skip_waveguide_port_gaps` from
+`global_mesh_setup` and, before filling the gap (x/y and z), check that every
+edge at both gap coordinates is an instance of
+`openEMS.ports.WaveguidePort`; then `continue` without touching `mesh_data`.
+Keep the normal port anchors (`add_ports_to_mesh_data` / `port_anchor_lines`)
+intact. The VisualOpenEMS submodule contains exactly these helpers
+(`_is_waveguide_port`, `_is_waveguide_port_pair`); the change is additive and
+default-off, so it can be upstreamed without changing existing meshes.
+
+Full description: **F1 → "Waveguide Port Gaps"** (also Help → "Waveguide port
+gaps…").
+
 ### 5.2 Material / assignment
 
 ![Material](images/dialog_material.png)

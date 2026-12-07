@@ -564,6 +564,57 @@ Mesh-Bericht und dt prüfen und die Simulation neu starten.
 Ausführliche Beschreibung: **F1 → „PEC Interiors"** (auch Help → „PEC
 interiors…").
 
+### 5.1.2 Wellenleiter-Portkästen nicht als Spalt verfeinern (optional)
+
+**Mesh Parameters → „Skip waveguide port box gaps"** (Standard: aus)
+verhindert, dass easyMesh die **Dicke eines Wellenleiter-Portkastens** (z. B.
+eines 2 mm dicken `RectWGPort`) wie einen Metallspalt mit `min_cellsize`
+auffüllt. Nur die Portebenen müssen auf Gitterlinien liegen; die 2-mm-Dicke
+ist keine physikalische Spalte.
+
+**Was ohne den Schalter passiert (WR-62):** `mesh_small_gaps()` füllt den
+Portkasten `x = -50 … -48` mit 7 Zellen à 0,2857 mm. `SmoothMeshLines` glättet
+von diesem feinen Band nach außen; auf der PML-/Air-Seite (0,9115-mm-Zellen)
+entsteht die sichtbare Staffelung `-50,332, -50,756, -51,297, -51,986,
+-52,865 …` (0,33–0,91 mm). Auf der Hohlleiterseite verdeckt der 1,0-mm-
+Max-Cell-Cap den Effekt, daher wirkt das Netz links/rechts asymmetrisch.
+
+**Beispiel WR-62** (Min cell 0,25 mm, Max cell 1,0 mm):
+
+| | aus | an |
+|---|---|---|
+| x-Minzelle | 0,332 mm | 0,600 mm |
+| x-Linien | 153 | 151 |
+| Zellen | 175 560 | 173 250 |
+| dt(CFL) | 0,5633 ps | 0,6216 ps (+10,3 %) |
+
+Mit bereits vergröberten Wänden (**„Skip solid metal wall gaps"** an):
+dt 0,7182 → **0,8528 ps** (+18,7 %). Die Genauigkeit bleibt gleich: 1,0 mm ist
+bei 10 GHz bereits ca. λg/95; die 0,286-mm-Verfeinerung im Feed ist reine
+Überauflösung. Die Portebenen `-50` und `-48` bleiben auf dem Gitter, der
+Port-Validator meldet keine Verschiebung.
+
+**Was genau übersprungen wird:** nur Gaps, bei denen **alle** Kanten an beiden
+Koordinaten Wellenleiter-Ports sind (`openEMS.ports.WaveguidePort`, also
+`RectWGPort`/`CircWGPort`). Eine gleichliegende Metallkante deaktiviert den
+Skip. Lumped- und MSL-Ports bleiben unangetastet, weil dort ein echter
+Feed-Spalt vorliegen kann. Der z-Zweig von `mesh_small_gaps()` prüft dasselbe.
+
+**Upstream-Hinweis für easyMesh:** In `easyMesh/meshingUtils.py` in
+`mesh_small_gaps()` den Key `skip_waveguide_port_gaps` aus
+`global_mesh_setup` lesen und **vor** dem Spaltfüllen (x/y und z) prüfen, ob
+alle Kanten an beiden Gap-Koordinaten
+`isinstance(..., openEMS.ports.WaveguidePort)` sind; dann `continue`, ohne
+`mesh_data` zu verändern. Die normalen Port-Anker
+(`add_ports_to_mesh_data` / `port_anchor_lines`) bleiben erhalten. Im
+VisualOpenEMS-Submodul liegen genau diese Helfer
+(`_is_waveguide_port`, `_is_waveguide_port_pair`); die Änderung ist additiv und
+standardmäßig aus, kann also ohne Verhaltensänderung upstream übernommen
+werden.
+
+Ausführliche Beschreibung: **F1 → „Waveguide Port Gaps"** (auch Help →
+„Waveguide port gaps…").
+
 ### 5.2 Material / Assignment
 
 ![Material](images/dialog_material.png)

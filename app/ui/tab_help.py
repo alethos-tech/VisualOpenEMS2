@@ -29,6 +29,7 @@ TAB_ORDER = [
     "Antenna Simulation",
     "Cylindrical Mesh",
     "PEC Interiors",
+    "Waveguide Port Gaps",
     "Field Viewer",
     "Export & Interchange",
     "Solver Parameters",
@@ -822,6 +823,65 @@ Limits
   • The pass only coarsens; to undo, Clear PEC interior rules and Build Mesh.
   • It changes runtime, not the physics: the PEC surface and every field region
     keep their lines. Verify dt and the mesh report after applying.
+""",
+    "Waveguide Port Gaps": """WAVEGUIDE PORT BOX GAPS — do not mesh the port thickness as a slot
+
+What it is
+  Mesh Parameters → "Skip waveguide port box gaps" (default off). easyMesh's
+  mesh_small_gaps() treats every 1.5..3 mm distance between adjacent edge
+  records as a small metal slot and fills it with lines. A rectangular or
+  circular waveguide port is a box (e.g. 2 mm thick along the propagation
+  axis); both of its faces are registered as port edges. The box thickness is
+  therefore refined to Min cell size even though it is not a physical gap.
+  Only the port planes need to be on grid lines.
+
+What the old behaviour does (WR-62 example)
+  Port at x = -50 … -48 (2 mm), Min cell 0.25 mm:
+  mesh_small_gaps() fills the box with 7 cells of 0.2857 mm:
+    -50, -49.714, -49.429, -49.143, -48.857, -48.571, -48.286, -48
+  SmoothMeshLines then grades from this fine band into the surrounding cells.
+  In front of the port (PML/air side, 0.9115 mm cells) this creates the visible
+  sequence -50.332, -50.756, -51.297, -51.986, -52.865 … (0.33..0.91 mm).
+  On the guide side the 1.0 mm Max-cell cap hides most of it, so the mesh looks
+  asymmetric around the port.
+
+Why it is not cosmetic
+  The port box thickness is not resolved by the FDTD mode; the analytic port
+  profile is evaluated on the port plane. Removing the fine band:
+    • x lines 153 → 151, cells 175,560 → 173,250 (-1.3 %);
+    • dt(CFL) 0.5633 → 0.6216 ps (+10.3 %) with the original 2 mm walls;
+    • dt(CFL) 0.7182 → 0.8528 ps (+18.7 %) when the walls are already
+      coarsened by "Skip solid metal wall gaps".
+  The accuracy is unchanged: 1.0 mm is already ~lambda_g/95 at 10 GHz; 0.286 mm
+  in the feed is over-resolution. The port planes (-50/-48) stay on the grid and
+  the mode profile/cross-section is untouched.
+
+What is skipped
+  Only gaps where *all* edges at both coordinates are waveguide ports
+  (openEMS.ports.WaveguidePort: RectWGPort, CircWGPort). A coincident metal
+  face disables the skip. Lumped and MSL ports are never skipped because their
+  gap can be a real feed gap. The z branch of mesh_small_gaps() uses the same
+  check.
+
+Upstream integration note (easyMesh)
+  In easyMesh/meshingUtils.py:
+    • read global_mesh_setup["skip_waveguide_port_gaps"] in mesh_small_gaps();
+    • before the gap fill (x/y and the z branch), call a helper that checks
+      every edge at the two gap coordinates and returns True only if all are
+      instances of openEMS.ports.WaveguidePort;
+    • continue the loop without touching mesh_data; keep the normal port
+      anchor lines (add_ports_to_mesh_data / port_anchor_lines) intact.
+  The VisualOpenEMS submodule contains exactly this change (helpers
+  _is_waveguide_port / _is_waveguide_port_pair); it is additive and default-off,
+  so it can be upstreamed without changing existing meshes.
+
+Verification
+  WR-62 preset, Min cell 0.25 mm, Max cell 1.0 mm:
+    off: x min 0.332 mm, 153 x lines, cells 175,560, dt 0.5633 ps
+    on:  x min 0.600 mm, 151 x lines, cells 173,250, dt 0.6216 ps
+  With "Skip solid metal wall gaps" on: dt 0.7182 → 0.8528 ps.
+  Port planes -50 and -48 remain, the port validator reports no alignment
+  error, and the x mesh in front of the port has no 0.33..0.91 mm band.
 """,
     "Cylindrical Mesh": """CYLINDRICAL MESH — openEMS CoordSystem=1 (rho/phi/z)
 

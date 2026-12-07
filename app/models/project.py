@@ -341,6 +341,13 @@ class MeshSpec:
     # On: faces of the same metal primitive are skipped and the metal box edge
     # wins over a coincident port outline at that coordinate.
     skip_solid_metal_wall_gaps: bool = False
+    # Optional easyMesh fix (default off): do not fill the thickness of a
+    # rectangular/circular waveguide-port box (e.g. a 2 mm RectWGPort) as if it
+    # were a metal slot.  Only the port planes need grid lines; refining the
+    # box to min_cellsize creates a dense feed band and a long grading
+    # transition in front of the port.  Lumped/MSL ports are not affected
+    # (their gap can be a real feed gap).
+    skip_waveguide_port_gaps: bool = False
     use_circle_detection: bool = False
     use_arc_detection: bool = False
     handle_closely_placed_edges: bool = True
@@ -518,6 +525,7 @@ class MeshSpec:
             if self.smooth_metal_edge != "False"
             else False,
             "skip_solid_metal_wall_gaps": self.skip_solid_metal_wall_gaps,
+            "skip_waveguide_port_gaps": self.skip_waveguide_port_gaps,
             "use_circle_detection": self.use_circle_detection,
             "use_arc_detection": self.use_arc_detection,
             "handle_closely_placed_edges": self.handle_closely_placed_edges,
