@@ -603,6 +603,15 @@ Fields
     "not reached". While the switch is on, easyMesh does not see the floor (it
     would otherwise refine the lateral axes against the repair). The same switch
     is a checkable entry in the Mesh menu.
+  • "Skip solid metal wall gaps" (default off) — do not refine the thickness
+    of one solid metal primitive (e.g. a 2 mm waveguide wall). easyMesh's
+    small-gap pass otherwise fills a 1.5-3 mm metal-to-metal distance with
+    lines, but only when the sorted edge pair starts on a box edge; a
+    waveguide-port outline at the same coordinate can hide it, so one wall
+    becomes fine and the opposite one coarse. On: faces of the same metal
+    primitive are skipped and the metal box edge wins over a coincident port
+    outline. The mesh report/Viewer then shows both walls at the normal cell
+    size instead of one at the minimum.
 
 Readout (live, before Apply)
   • λ_air at f_max, max/target cell size, current preset + frequencies.

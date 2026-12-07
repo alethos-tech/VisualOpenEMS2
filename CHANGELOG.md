@@ -86,6 +86,13 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
   **Save full log…** for the complete buffer. **Auto-scroll** and
   **Timestamps** are compact check boxes too, and a new **Word wrap** check box
   wraps long lines at the panel width; the wrap setting is remembered.
+- **Skip solid metal wall gaps (opt-in).** New checkbox in *Mesh Parameters*:
+  easyMesh no longer refines the thickness of one solid metal primitive (e.g.
+  a 2 mm waveguide wall) as if it were a slot. It also treats a metal box edge
+  as authoritative when a waveguide-port outline sits at the same coordinate,
+  so both walls of a hollow waveguide get the same cell size instead of one
+  being refined to the minimum and the opposite one staying coarse. Off by
+  default; existing projects keep their mesh.
 
 ### Changed
 

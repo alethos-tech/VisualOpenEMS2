@@ -332,6 +332,15 @@ class MeshSpec:
     max_cellsize: float | None = None
     min_cellsize_z: float | None = None  # separate Z min cellsize
     smooth_metal_edge: str = "one_third_two_thirds"  # False|one_third_two_thirds|extra_lines
+    # Optional easyMesh fix (default off): do not refine the thickness of one
+    # solid metal primitive (e.g. a 2 mm waveguide wall).  easyMesh's
+    # mesh_small_gaps() otherwise treats a 1.5..3 mm metal-to-metal distance as
+    # a slot and fills it with lines - but only when the sorted edge pair starts
+    # on a box edge.  A waveguide-port outline at the same coordinate can hide
+    # the box edge, so one wall becomes fine and the opposite wall stays coarse.
+    # On: faces of the same metal primitive are skipped and the metal box edge
+    # wins over a coincident port outline at that coordinate.
+    skip_solid_metal_wall_gaps: bool = False
     use_circle_detection: bool = False
     use_arc_detection: bool = False
     handle_closely_placed_edges: bool = True
@@ -508,6 +517,7 @@ class MeshSpec:
             "smooth_metal_edge": self.smooth_metal_edge
             if self.smooth_metal_edge != "False"
             else False,
+            "skip_solid_metal_wall_gaps": self.skip_solid_metal_wall_gaps,
             "use_circle_detection": self.use_circle_detection,
             "use_arc_detection": self.use_arc_detection,
             "handle_closely_placed_edges": self.handle_closely_placed_edges,

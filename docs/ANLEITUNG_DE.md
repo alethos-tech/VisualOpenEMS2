@@ -452,6 +452,16 @@ alte Verhalten wieder her (Dreiecksnetze werden dezimal auf 0,1 µm gerundet);
 das ist nur für A/B-Vergleiche sinnvoll. Bereits gespeicherte `.npy`-Netze
 behalten ihre alte Rundung, bis sie neu importiert werden.
 
+**Massive Metallwände (Option, Standard: aus).** Die Checkbox „Skip solid
+metal wall gaps" verhindert, dass easyMesh die Dicke *eines* massiven
+Metallkörpers (z. B. einer 2-mm-Hohlleiterwand) als kleinen Spalt auffüllt.
+easyMesh behandelt 1,5–3 mm Metallabstand zwischen benachbarten Kanten als
+Spalt; liegt am selben Koordinatenwert zusätzlich ein Hohlleiter-Port-Rand,
+kann eine Wand fein und die gegenüberliegende grob werden. Mit der Option
+werden Flächen desselben Metall-Primitivs übersprungen und die Metall-Boxkante
+gegenüber einem gleichliegenden Port-Rand bevorzugt — beide Wände erhalten
+dann dieselbe normale Zellgröße. Ohne die Option bleibt das bisherige Netz.
+
 **Zuordnung zu feiner Zellen (P2, Standard: an).** Die Checkbox „Attribute fine
 cells to their source" schreibt an jede vom Mesh-Bericht beanstandete Zelle die
 Geometrie, die sie erzwingt (z. B. `box:feed + manual`) — sichtbar in den Marken

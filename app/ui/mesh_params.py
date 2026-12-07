@@ -279,6 +279,18 @@ class MeshParamsPanel(QWidget):
         self.chk_arc = QCheckBox("Use arc detection")
         self.chk_edges = QCheckBox("Handle closely placed edges")
         self.chk_edges.setChecked(True)
+        self.chk_solid_walls = QCheckBox("Skip solid metal wall gaps")
+        self.chk_solid_walls.setChecked(False)
+        self.chk_solid_walls.setToolTip(
+            "Do not refine the thickness of one solid metal primitive (e.g. a\n"
+            "2-mm waveguide wall). easyMesh's small-gap pass otherwise fills a\n"
+            "1.5-3 mm metal-to-metal distance with lines, but only if the\n"
+            "sorted edge pair starts on a box edge; a port outline at the same\n"
+            "coordinate can hide it, leaving one wall fine and the other coarse.\n"
+            "On: faces of the same metal primitive are skipped and a metal box\n"
+            "edge wins over a coincident port outline. Off (default): old\n"
+            "easyMesh behaviour."
+        )
         self.chk_graded_transitions = QCheckBox(
             "Refine mesh at metal interfaces (graded)"
         )
@@ -341,6 +353,7 @@ class MeshParamsPanel(QWidget):
         fm.addRow(self.chk_circle)
         fm.addRow(self.chk_arc)
         fm.addRow(self.chk_edges)
+        fm.addRow(self.chk_solid_walls)
         fm.addRow(self.chk_graded_transitions)
         fm.addRow(self.chk_align_coords)
         fm.addRow(self.chk_diag_sources)
@@ -524,6 +537,7 @@ class MeshParamsPanel(QWidget):
         self.chk_circle.toggled.connect(self._on_changed)
         self.chk_arc.toggled.connect(self._on_changed)
         self.chk_edges.toggled.connect(self._on_changed)
+        self.chk_solid_walls.toggled.connect(self._on_changed)
         self.chk_graded_transitions.toggled.connect(self._on_changed)
         self.chk_align_coords.toggled.connect(self._on_changed)
         self.chk_diag_sources.toggled.connect(self._on_changed)
@@ -884,6 +898,9 @@ class MeshParamsPanel(QWidget):
         self.chk_circle.setChecked(bool(m.use_circle_detection))
         self.chk_arc.setChecked(bool(getattr(m, "use_arc_detection", False)))
         self.chk_edges.setChecked(bool(m.handle_closely_placed_edges))
+        self.chk_solid_walls.setChecked(
+            bool(getattr(m, "skip_solid_metal_wall_gaps", False))
+        )
         self.chk_graded_transitions.setChecked(
             bool(getattr(m, "add_graded_mesh_lines_at_material_transitions", False))
         )
@@ -922,6 +939,7 @@ class MeshParamsPanel(QWidget):
         m.use_circle_detection = self.chk_circle.isChecked()
         m.use_arc_detection = self.chk_arc.isChecked()
         m.handle_closely_placed_edges = self.chk_edges.isChecked()
+        m.skip_solid_metal_wall_gaps = self.chk_solid_walls.isChecked()
         m.add_graded_mesh_lines_at_material_transitions = self.chk_graded_transitions.isChecked()
         m.align_coordinates = self.chk_align_coords.isChecked()
         m.diagnose_cell_sources = self.chk_diag_sources.isChecked()

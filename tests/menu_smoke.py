@@ -374,8 +374,11 @@ def test_mesh_params_dialog() -> None:
     assert abs(float(dlg.panel.spn_grading.value()) - 1.3) < 1e-9
     assert dlg.panel.cmb_smooth.currentText() == "one_third_two_thirds"
     assert dlg.panel.chk_graded_transitions.isChecked()
+    assert not dlg.panel.chk_solid_walls.isChecked()
+    dlg.panel.chk_solid_walls.setChecked(True)
     dlg.btn_apply.click()
     assert w.project.mesh.mesh_profile == "pcb"
+    assert w.project.mesh.skip_solid_metal_wall_gaps is True
     assert abs(float(w.project.mesh.min_cellsize) - _min) < 1e-9, (
         w.project.mesh.min_cellsize,
         _min,

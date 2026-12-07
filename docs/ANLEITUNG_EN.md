@@ -443,6 +443,16 @@ restores the old behaviour (triangle meshes rounded decimally to 0.1 µm), which
 is only useful for A/B comparisons. Stored `.npy` meshes keep their old rounding
 until they are re-imported.
 
+**Solid metal walls (option, default: off).** The checkbox "Skip solid metal
+wall gaps" stops easyMesh from filling the thickness of *one* solid metal body
+(e.g. a 2 mm waveguide wall) as if it were a small slot. easyMesh treats a
+1.5–3 mm metal-to-metal distance between adjacent edge records as a slot; when
+a waveguide-port outline sits at the same coordinate, one wall can become fine
+while the opposite wall stays coarse. With the option, faces of the same metal
+primitive are skipped and the metal box edge wins over a coincident port
+outline — both walls then get the same normal cell size. Without the option the
+previous mesh is unchanged.
+
 **Fine-cell attribution (P2, default: on).** The checkbox "Attribute fine cells
 to their source" writes the geometry that forces each flagged cell onto the mark
 (e.g. `box:feed + manual`) — visible in the Mesh Viewer marks and in the report
