@@ -53,6 +53,10 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
   with a fallback to the full package for any class outside that set.
   `tests/test_vtk_lite.py` checks that every VTK class used under `app/` is
   covered and that the full package is never imported.
+- **Field Viewer crash with VTK 9.7.** The scalar bar and the title were added
+  with `vtkRenderer.AddActor2D`, which VTK 9.7 no longer has; refreshing a
+  field plot raised `AttributeError`. They now use `AddViewProp` /
+  `RemoveViewProp`, available in every supported VTK version (>= 9.2).
 - **False "end criteria not met" warning.** openEMS 0.37 prints
   `end-criteria of -32.00dB reached after … timesteps` (without "was"); the
   report parser only accepted the older `was reached` wording. A converged run

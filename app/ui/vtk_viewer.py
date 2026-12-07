@@ -4087,10 +4087,10 @@ class VtkFieldViewer(QWidget):
         # _refresh_display calls RemoveAllViewProps, which also drops 2D actors -
         # so the title has to be attached again on every refresh.
         try:
-            self._renderer.RemoveActor2D(self._title_actor)
+            self._renderer.RemoveViewProp(self._title_actor)
         except Exception:  # noqa: BLE001
             pass
-        self._renderer.AddActor2D(self._title_actor)
+        self._renderer.AddViewProp(self._title_actor)
         if bool(opts.get("left")):
             bar.SetTitle("")
             self._title_actor.SetInput(text)
@@ -4480,7 +4480,7 @@ class VtkFieldViewer(QWidget):
                 self._renderer.AddActor(sa)
         if mapper is not None and name:
             # also explains the arrow colours while the field plot is hidden
-            self._renderer.AddActor2D(
+            self._renderer.AddViewProp(
                 self._apply_bar_title(self._make_scalar_bar(vtk, lut, name, self._field_unit))
             )
 
