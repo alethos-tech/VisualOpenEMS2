@@ -22,6 +22,8 @@ vtk>=9.2
 imageio>=2.31
 imageio-ffmpeg>=0.4  # MP4 only; GIF uses Pillow
 Pillow>=9.0
+# Optional AI assistant: Claude through the Anthropic API (offline mode works without it)
+anthropic>=1.0
 # openEMS / CSXCAD for the GUI bundle/preview (Python 3.11) come from local wheels:
 #   pip install C:\openEMS\python\CSXCAD-0.6.3-cp311-cp311-win_amd64.whl
 #   pip install C:\openEMS\python\openEMS-0.0.36-cp311-cp311-win_amd64.whl

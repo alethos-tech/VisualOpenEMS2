@@ -713,15 +713,24 @@ und arbeitet in zwei Stufen:
    Exit-Code, fehlende S-Parameter, `max_timesteps`, Energie-Endkriterium,
    Passivität, kein aktiver/erregter Port, Zielfrequenz außerhalb des Sweeps,
    NF2FF-Flags.
-2. **OpenCode-Erklärung** – optional. Der lokale `opencode`-Befehl nutzt die
-   vorhandene OpenCode-Anmeldung/Subscription; VisualopenEMS speichert keinen
-   API-Key. Der Prompt wird nur nach **Explain last run** oder **Send** gesendet.
-   OpenCode läuft in einem neutralen temporären Ordner und wird angewiesen, keine
-   Tools oder Dateien zu verwenden.
+2. **Claude-Erklärung** – optional und standardmäßig aus (Provider **Offline
+   only**). Zum Einschalten in **AI → AI settings…** **Claude (Anthropic API)**
+   wählen. Nötig sind das Anthropic-Python-SDK (`pip install anthropic`) und
+   eine Anmeldung per `ant auth login` (Anthropic Console) oder über die
+   Umgebungsvariable `ANTHROPIC_API_KEY`; VisualopenEMS speichert keinen
+   API-Key. Der Prompt wird nur nach **Explain last run** oder **Send** als eine
+   Anfrage an die Anthropic-API gesendet. Claude erhält keine Tools und kann
+   daher keine Dateien lesen, keine Befehle ausführen und nichts auf diesem
+   Rechner erreichen. Folgefragen senden die früheren Nachrichten des Gesprächs
+   erneut mit; der Verlauf liegt nur im Arbeitsspeicher. **Clear** im Dock oder
+   ein neues Projekt beginnt ein neues Gespräch. **Test Claude** in den
+   Einstellungen prüft SDK und Anmeldung, indem es nur die Metadaten des
+   Modells liest; Prompt oder Projektdaten werden dabei nicht gesendet.
 
-**Was gesendet wird:** Projektübersicht (kein vollständiges JSON), der
+**Was gesendet wird (nur im Claude-Modus):** Projektübersicht (kein vollständiges JSON), der
 RunReport, gefilterte Logzeilen, optional ein Auszug aus `project_run.py` und
-die besten passenden lokalen OpenEMS-/CSXCAD-Dokumentationsauszüge. Über
+die besten passenden lokalen OpenEMS-/CSXCAD-Dokumentationsauszüge; das alles
+geht an Anthropic. Über
 **What the AI sees…** lässt sich der exakte Prompt vor dem Senden anzeigen.
 Pfade unter dem Benutzerprofil und offensichtliche Tokens werden redigiert.
 
@@ -750,10 +759,14 @@ change** stellt den Snapshot vor der letzten Änderung wieder her.
 erfinden. Er ist eine priorisierte Checkliste, kein Ersatz für RunReport und
 Solver-Log. Lokales Wissen ist lexikalisch, nicht semantisch; konkrete Begriffe
 wie `PML`, `NF2FF`, `AddLumpedPort` oder `end_criteria` liefern die besten
-Treffer. PDF/DOCX/Bilder werden nicht indiziert. Bei fehlendem OpenCode,
-fehlender Anmeldung oder Timeout bleibt die deterministische Diagnose verfügbar.
-Einstellungen: **AI → AI settings…** (Provider, Modell, Timeout, Logzeilen,
-Sprache, Skript-Auszug, lokales Wissen, Budget, Zusatzordner).
+Treffer. PDF/DOCX/Bilder werden nicht indiziert. Fehlt das Paket `anthropic`,
+fehlt die Anmeldung, läuft die Anfrage in den Timeout oder lehnt Claude sie ab,
+bleibt die deterministische Diagnose verfügbar. Einstellungen:
+**AI → AI settings…** (Provider, Modell, Timeout, Logzeilen, Sprache,
+Skript-Auszug, lokales Wissen, Budget, Zusatzordner). Ein leeres Modellfeld
+bedeutet `claude-opus-5-5`; alternativ lässt sich eine andere Claude-Modell-ID
+wie `claude-sonnet-5-5` eintragen. Eine alte Provider-Einstellung `opencode`
+wird als offline geladen.
 
 ### 5.10 Projektgenerierung und KI-Projektänderungen
 
@@ -775,7 +788,7 @@ gewohnt editierbar. Mit **Preview / preflight** wird das Kandidatenprojekt
 gebaut und strukturell geprüft; **Create project** ist nur ohne Preflight-Fehler
 aktiv. Warnungen sind erlaubt.
 
-**AI suggest** beschreibt die Anforderung in natürlicher Sprache. OpenCode
+**AI suggest** beschreibt die Anforderung in natürlicher Sprache. Claude
 bekommt den Template-Katalog und das Parameterschema und muss genau ein
 JSON-Objekt liefern:
 
@@ -857,12 +870,13 @@ Die ausführliche Implementierungsdokumentation steht in
 **[AI_IMPLEMENTATION_DE.md](AI_IMPLEMENTATION_DE.md)** (englische Fassung:
 [AI_IMPLEMENTATION_EN.md](AI_IMPLEMENTATION_EN.md)). Sie beschreibt:
 
-* Architektur und Datenfluss von Diagnose, OpenCode-Backend, Prompt-Aufbau,
+* Architektur und Datenfluss von Diagnose, Claude-Backend, Prompt-Aufbau,
   sicheren Fixes, Vorlagen, strukturierten Patches und Preflight.
 * der lokale Read-only-Wissensindex: Wurzeln, Scan-Limits, Chunking, Ranking,
   Cache, Zitate und Einstellungen.
 * Modulübersicht unter `app/ai/` und `app/ui/`.
-* OpenCode-Kommando, JSONL-Events, Sessions und Windows-`.cmd`-Auflösung.
+* Claude-Anfrage (Anthropic-SDK, Streaming, Modellwahl, Fallback bei
+  Verweigerung), Anmeldedaten, Fehlerbehandlung und Sessions im Arbeitsspeicher.
 * Kontextgrenzen, Redaktion und was das Programm tatsächlich verlässt.
 * Allow-Listen, Typ-/Bereichsprüfungen, Undo und die Sicherheitsschranken.
 * Tests, Live-Verifikation und Erweiterungspunkte (neues Backend, neue Vorlage,
@@ -874,8 +888,8 @@ details…** und im Hilfethema **AI Implementation** erreichbar.
 Kurz zusammengefasst:
 
 * `app/ai/` ist Qt-frei und enthält den deterministischen Kern.
-* `app/ai/backend.py` kapselt OpenCode hinter `AiBackend`; ein anderes Backend
-  (z. B. Copilot SDK) kann später dieselbe Diagnose-, Kontext- und
+* `app/ai/backend.py` kapselt Claude (Anthropic-Python-SDK) hinter
+  `AiBackend`; ein anderes Backend kann später dieselbe Diagnose-, Kontext- und
   Validierungsschicht nutzen.
 * `app/ai/fixes.py` erlaubt nur wenige Solver-/Mesh-/Port-Felder.
 * `app/ai/project_patch.py` akzeptiert nur deklarative Operationen und feste

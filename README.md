@@ -201,8 +201,8 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 - **AI error assistant** — the **AI** dock (Ctrl+Shift+A) diagnoses the last
   run without network access: exit code, missing S-parameters, convergence,
   passivity, port and NF2FF settings, timestep budget and target-frequency
-  checks. An optional explanation uses the local **OpenCode CLI** and its
-  existing login/subscription; no API key is stored.
+  checks. An optional explanation uses **Claude** through the Anthropic API
+  (text only, no tools); no API key is stored.
 - **Local OpenEMS/CSXCAD knowledge** — the assistant retrieves cited excerpts
   from the installed openEMS/CSXCAD packages, openEMS tutorials/docs/include,
   VisualopenEMS docs/examples/help and easyMesh. Indexing and ranking run
@@ -217,7 +217,7 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 - **Project generation** — **AI → Generate project…** builds a new project from
   seven validated templates (patch, Yagi, microstrip notch, open-stub
   band-pass, hairpin band-pass, GPS L1 patch, WR62 waveguide), with a parameter
-  form, optional OpenCode JSON suggestion and structural preflight.
+  form, optional Claude JSON suggestion and structural preflight.
 - **Structured project edits** — **AI → Edit project with AI…** asks for a
   declarative patch (variables, ports, materials, primitives, mesh/solver
   fields), rejects unknown operations and fields, applies it to a copy and
@@ -227,7 +227,7 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
   bounds, ports, mesh/solver settings, boundaries and NF2FF before a generated
   project or patch can be applied.
 - **Offline by default** — diagnosis, fixes, templates, patch validation,
-  preflight and local knowledge retrieval work without OpenCode. Data is sent
+  preflight and local knowledge retrieval work without Claude. Data is sent
   only when you press **Explain last run**, **Send**, **AI suggest** or **Ask AI
   for proposal**; **What AI sees…** shows the exact redacted prompt.
 
@@ -349,7 +349,7 @@ VisualopenEMS/
 │   │   ├── fixes.py               # Allow-list, validation, safe apply
 │   │   ├── context.py             # Project digest, log/script excerpts, redaction
 │   │   ├── knowledge.py           # Read-only local OpenEMS/CSXCAD knowledge index
-│   │   ├── backend.py             # AiBackend, OpenCode CLI adapter, MockBackend
+│   │   ├── backend.py             # AiBackend, ClaudeBackend (Anthropic SDK), MockBackend
 │   │   ├── worker.py              # QThread with streaming and cancellation
 │   │   ├── templates.py           # Seven validated project templates
 │   │   ├── project_patch.py       # Structured project patch operations
@@ -426,7 +426,7 @@ VisualopenEMS/
 | **h5py** | ≥ 3.7 | [h5py.org](https://www.h5py.org/) |
 | **scikit-rf** | ≥ 0.29 | [scikit-rf.org](https://scikit-rf.org/) |
 | **easyMesh4openEMS** | fork (this repo) | [github.com/istra711/easyMesh4openEMS](https://github.com/istra711/easyMesh4openEMS) |
-| **OpenCode CLI** (optional) | latest | [opencode.ai](https://opencode.ai) — only for AI explanations, template suggestions and project patches; offline diagnosis needs no provider |
+| **anthropic** (optional) | latest | Anthropic Python SDK for Claude — only for AI explanations, template suggestions and project patches; offline diagnosis needs no provider |
 
 ### openEMS 0.37 side-by-side
 
@@ -573,19 +573,20 @@ system Python. Activate `.venv` (`source .venv/bin/activate`) and use
 `python -m pip`, not bare `pip`. Do not use `sudo pip` or
 `--break-system-packages`; the Linux guide explains why and how to fix it.
 
-### Optional: install OpenCode for AI features
+### Optional: enable Claude for AI features
 
 The deterministic AI diagnosis, safe fixes, templates, patch validation,
 preflight and local knowledge retrieval work without any provider. For
-natural-language explanations and AI proposals, install the
-[OpenCode CLI](https://opencode.ai) using its official instructions and sign in
-once. Check that the command resolves:
+natural-language explanations and AI proposals, install the Anthropic SDK and
+sign in once (or set `ANTHROPIC_API_KEY`):
 
 ```bash
-opencode --version
+python -m pip install anthropic
+ant auth login
 ```
 
-If it is not on `PATH`, set the full executable path in **AI → AI settings…**.
+Then choose **Claude (Anthropic API)** in **AI → AI settings…** and press
+**Test Claude**.
 
 ---
 
@@ -697,9 +698,9 @@ a staged result or generates free-form Python.
 
 | Workflow | Entry point | What it does |
 |----------|-------------|--------------|
-| Error analysis | **AI → AI Assistant** (Ctrl+Shift+A), **AI → Explain last run…**, failure boxes | Deterministic diagnosis of the last run plus an optional OpenCode explanation and a small set of validated fixes. |
+| Error analysis | **AI → AI Assistant** (Ctrl+Shift+A), **AI → Explain last run…**, failure boxes | Deterministic diagnosis of the last run plus an optional Claude explanation and a small set of validated fixes. |
 | Project generation | **AI → Generate project…** | Builds a new project from a validated template or an AI JSON suggestion, runs the structural preflight and installs it as unsaved editor content. |
-| Project editing | **AI → Edit project with AI…** | Asks OpenCode for a declarative project patch, validates it on a copy, preflights it and shows a diff before Apply. |
+| Project editing | **AI → Edit project with AI…** | Asks Claude for a declarative project patch, validates it on a copy, preflights it and shows a diff before Apply. |
 
 ### Error assistant
 
@@ -709,7 +710,7 @@ The dock has two layers:
    findings: solver exit code, missing S-parameters, `max_timesteps`,
    energy/end-criterion convergence, passivity, inactive/unexcited ports,
    target frequency outside the sweep and NF2FF flag mismatches.
-2. **Optional OpenCode explanation** receives the compact project digest, the
+2. **Optional Claude explanation** receives the compact project digest, the
    run report, filtered log lines and an optional `project_run.py` excerpt. It
    explains and prioritizes the findings; it does not replace them.
 
@@ -773,31 +774,35 @@ an EM simulation.
   text files and ranks them in memory. It does not download anything, does not
   execute source files and does not write an index. Only the selected excerpts
   are inserted into the prompt; **Sources…** shows their paths and line ranges.
-- **Neutral process.** OpenCode runs in a temporary directory with stdin
-  disabled, hidden console and a timeout, using its own login/subscription.
-  VisualopenEMS stores no API key.
-- **Offline mode.** Without OpenCode, diagnosis, safe fixes, templates, patch
-  validation, preflight and local knowledge retrieval remain fully available.
+- **Text only.** Claude is called through the official Anthropic Python SDK
+  with no tools, so it cannot read files, run commands or reach anything on
+  this computer; it only returns text. VisualopenEMS stores no API key.
+- **Offline by default.** A new installation (and any old OpenCode setting)
+  starts in offline mode. Diagnosis, safe fixes, templates, patch validation,
+  preflight and local knowledge retrieval remain fully available, and nothing
+  leaves the computer until you choose Claude in **AI → AI settings…**.
 
-OpenCode's own permissions and sandbox are outside VisualopenEMS's control.
-For sensitive environments use offline mode, restrict the OpenCode
-configuration or run the application in an isolated account/VM.
+With Claude enabled, the prompt shown in **What AI sees…** is sent to
+Anthropic. Conversation history for follow-up questions is kept in memory only.
+For confidential designs, stay in offline mode or use Claude only under your
+organization's agreement with Anthropic.
 
-### Optional OpenCode setup
+### Optional Claude setup
 
-OpenCode is only needed for natural-language explanations, AI template
-suggestions and AI project patches. Install the CLI using the official
-instructions at [opencode.ai](https://opencode.ai), sign in once, and check the
-command:
+Claude is only needed for natural-language explanations, AI template
+suggestions and AI project patches. Install the SDK in the VisualopenEMS Python
+environment and sign in once (or set `ANTHROPIC_API_KEY` instead):
 
 ```powershell
-opencode --version
+pip install anthropic
+ant auth login
 ```
 
-If the command is not on `PATH`, set the full executable path in **AI → AI
-settings…**. The same dialog selects offline/OpenCode mode, model, timeout,
-answer language, log-line limit and whether the generated script is included.
-**Test OpenCode** only checks that the command resolves; it sends no prompt.
+Then choose **Claude (Anthropic API)** in **AI → AI settings…**. The same
+dialog sets the model (empty = `claude-opus-5-5`), timeout, answer language,
+log-line limit and whether the generated script is included. **Test Claude**
+only reads the model's metadata to check the sign-in; it sends no prompt or
+project data.
 
 ### Documentation and implementation
 
@@ -865,7 +870,7 @@ Window state is remembered across sessions: geometry (including maximised state)
 - **Chat** asks free-form questions about the current project and run. The
   answer is streamed; **Stop** cancels. **What AI sees…** shows the exact
   redacted prompt before anything is sent.
-- **Settings** selects offline/OpenCode mode, command, model, timeout, answer
+- **Settings** selects offline/Claude mode, model, timeout, answer
   language, log-line limit and script inclusion.
 - The dock never writes files, builds a mesh, starts a run or commits results.
 

@@ -1461,35 +1461,30 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "_ai_panel", None)
         if panel is None:
             return
-        provider = str(getattr(self.settings, "ai_provider", "opencode") or "offline")
-        if provider == "offline":
+        from app.ai.backend import make_backend, resolve_model
+
+        backend = make_backend(self.settings)
+        if backend is None:
             panel.set_backend_status("Offline", True)
             panel.set_status(
                 "Offline mode: diagnosis and safe fixes are available; no data is "
-                "sent. Choose OpenCode in AI settings to ask a language model."
+                "sent. Choose Claude in AI settings to ask a language model."
             )
             return
-        from app.ai.backend import OpenCodeBackend
-
-        backend = OpenCodeBackend(
-            str(getattr(self.settings, "ai_opencode_cmd", "opencode") or "opencode")
-        )
         available = backend.is_available()
-        model = str(getattr(self.settings, "ai_model", "") or "").strip()
+        model = resolve_model(str(getattr(self.settings, "ai_model", "") or ""))
         panel.set_backend_status(
-            "OpenCode" + ("" if available else " · missing"), available
+            "Claude" + ("" if available else " · SDK missing"), available
         )
         if available:
             panel.set_status(
-                "OpenCode CLI found"
-                + (f" · model {model}" if model else " · default model")
-                + ". Click Explain last run or send a question; the prompt is "
-                "shown first in 'What the AI sees…'."
+                f"Claude · model {model}. Click Explain last run or send a "
+                "question; the prompt is shown first in 'What the AI sees…'."
             )
         else:
             panel.set_status(
-                f"OpenCode command not found: {getattr(self.settings, 'ai_opencode_cmd', 'opencode')}. "
-                "Open AI settings to set the executable path, or stay offline."
+                "The Anthropic Python SDK is not installed. Run 'pip install "
+                "anthropic', or stay offline."
             )
 
     def _refresh_ai_context(self) -> None:
@@ -2118,28 +2113,28 @@ class MainWindow(QMainWindow):
         self.act_ai_show.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.act_ai_show.setToolTip(
             "Open the error assistant: deterministic diagnosis, safe fixes and "
-            "optional OpenCode explanation"
+            "optional Claude explanation"
         )
         amenu.addAction(self.act_ai_show)
         add_action(
             amenu,
             "Explain last run\u2026",
             slot=self._on_ai_explain_last_run,
-            tip="Diagnose the last run, offer validated fixes and ask OpenCode to "
+            tip="Diagnose the last run, offer validated fixes and ask Claude to "
             "explain the evidence",
         )
         add_action(
             amenu,
             "Generate project\u2026",
             slot=self._on_ai_generate_project,
-            tip="Choose a template, optionally let OpenCode fill its parameters, "
+            tip="Choose a template, optionally let Claude fill its parameters, "
             "then review the preflight before creating a new project",
         )
         add_action(
             amenu,
             "Edit project with AI\u2026",
             slot=self._on_ai_edit_project,
-            tip="Ask OpenCode for a structured project patch, inspect the diff "
+            tip="Ask Claude for a structured project patch, inspect the diff "
             "and preflight, then apply or reject it",
         )
         self.act_ai_undo = add_action(
@@ -2161,7 +2156,7 @@ class MainWindow(QMainWindow):
             amenu,
             "AI settings\u2026",
             slot=self._on_ai_settings,
-            tip="OpenCode CLI vs offline mode, model, timeout and context limits",
+            tip="Claude vs offline mode, model, timeout and context limits",
         )
         add_action(
             amenu,
@@ -2177,7 +2172,7 @@ class MainWindow(QMainWindow):
             "AI assistant (error analysis)\u2026",
             slot=lambda: show_tab_help(self, "AI Assistant"),
             tip="What the assistant sends, how diagnosis and fixes work, and "
-            "the offline/OpenCode modes",
+            "the offline/Claude modes",
         )
         add_action(
             hmenu,
@@ -11230,6 +11225,9 @@ class MainWindow(QMainWindow):
             panel.show_sources()
 
     def _on_ai_clear(self) -> None:
+        from app.ai.backend import forget_session
+
+        forget_session(self._ai_session_id)
         self._ai_session_id = ""
         self._ai_last_prompt = ""
         panel = getattr(self, "_ai_panel", None)
@@ -11514,13 +11512,14 @@ class MainWindow(QMainWindow):
         if backend is None:
             panel.set_status(
                 "Offline mode: the deterministic diagnosis and safe fixes are "
-                "shown. Choose OpenCode in AI settings to ask a language model."
+                "shown. Choose Claude in AI settings to ask a language model."
             )
             return
         if not backend.is_available():
             panel.set_status(
-                "OpenCode was not found. Set the command in AI settings, or use "
-                "offline mode. The deterministic diagnosis is still valid."
+                "The Anthropic Python SDK is not installed ('pip install "
+                "anthropic'), or use offline mode. The deterministic diagnosis "
+                "is still valid."
             )
             return
         if self._last_run_report is None and not str(
@@ -11561,7 +11560,7 @@ class MainWindow(QMainWindow):
             if panel is not None:
                 panel.append_user(question)
                 panel.append_system(
-                    "Offline mode is active. Open AI settings to use OpenCode, "
+                    "Offline mode is active. Open AI settings to use Claude, "
                     "or click Explain last run for the deterministic diagnosis."
                 )
             return
@@ -11569,7 +11568,8 @@ class MainWindow(QMainWindow):
             if panel is not None:
                 panel.append_user(question)
                 panel.append_system(
-                    "OpenCode was not found. Set the command in AI settings."
+                    "The Anthropic Python SDK is not installed. Run "
+                    "'pip install anthropic'."
                 )
             return
         diagnosis = self._ai_diagnosis()
@@ -11579,14 +11579,9 @@ class MainWindow(QMainWindow):
         self._start_ai_request(question, diagnosis)
 
     def _ai_backend(self):
-        provider = str(getattr(self.settings, "ai_provider", "opencode") or "offline")
-        if provider == "offline":
-            return None
-        from app.ai.backend import OpenCodeBackend
+        from app.ai.backend import make_backend
 
-        return OpenCodeBackend(
-            str(getattr(self.settings, "ai_opencode_cmd", "opencode") or "opencode")
-        )
+        return make_backend(self.settings)
 
     def _start_ai_request(self, question: str, diagnosis=None) -> None:
         from app.ai.worker import AiWorker
@@ -11601,7 +11596,7 @@ class MainWindow(QMainWindow):
         panel.append_user(question)
         panel.begin_assistant()
         panel.set_busy(True)
-        panel.set_status("Waiting for OpenCode…")
+        panel.set_status("Waiting for Claude…")
 
         worker = AiWorker(
             backend,
@@ -11660,7 +11655,7 @@ class MainWindow(QMainWindow):
                         "No project change applied."
                     )
                 elif not getattr(reply, "error", ""):
-                    panel.set_status("OpenCode returned no text.")
+                    panel.set_status("Claude returned no text.")
                 self._refresh_ai_context()
         finally:
             self._ai_worker = None
@@ -12983,7 +12978,7 @@ class MainWindow(QMainWindow):
         root.addWidget(grp_vars)
 
         ai_note = QLabel(
-            "AI assistant: OpenCode CLI vs offline mode, model and context "
+            "AI assistant: Claude vs offline mode, model and context "
             "limits are configured under AI → AI settings…."
         )
         ai_note.setWordWrap(True)

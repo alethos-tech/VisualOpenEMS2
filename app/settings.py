@@ -120,10 +120,10 @@ class AppSettings:
     variable_autocomplete: bool = True
 
     # --- AI assistant (error analysis) ---
-    #: "offline" = deterministic diagnosis only; "opencode" = local CLI backend
-    ai_provider: str = "opencode"
-    ai_opencode_cmd: str = "opencode"
-    #: optional provider/model id passed to "opencode run --model"
+    #: "offline" = deterministic diagnosis only, nothing is sent;
+    #: "claude" = Claude through the Anthropic API (explicit opt-in)
+    ai_provider: str = "offline"
+    #: Claude model ID; empty = app.ai.backend.DEFAULT_CLAUDE_MODEL
     ai_model: str = ""
     ai_timeout_s: int = 180
     #: auto | de | en
@@ -199,6 +199,13 @@ class AppSettings:
         data = json.loads(target.read_text(encoding="utf-8"))
         known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
         s = cls(**{k: v for k, v in data.items() if k in known})
+        # The OpenCode backend was removed.  Never switch an existing
+        # installation to a new provider silently: fall back to offline mode
+        # and drop OpenCode model IDs (e.g. "provider/model").
+        if s.ai_provider not in ("offline", "claude"):
+            s.ai_provider = "offline"
+        if not str(s.ai_model or "").startswith("claude-"):
+            s.ai_model = ""
         # remember where they came from so save() writes back there (tests and
         # portable installs use a custom path)
         s._source_path = target

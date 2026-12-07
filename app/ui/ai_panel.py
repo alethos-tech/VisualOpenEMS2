@@ -57,7 +57,7 @@ class AiAssistantPanel(QWidget):
         head.addStretch(1)
         self.btn_settings = QPushButton("Settings")
         self.btn_settings.setToolTip(
-            "Choose OpenCode CLI or offline-only mode, model and timeout"
+            "Choose Claude or offline-only mode, model and timeout"
         )
         self.btn_settings.clicked.connect(self.settings_requested)
         head.addWidget(self.btn_settings)
@@ -378,7 +378,7 @@ class AiAssistantPanel(QWidget):
             "files or starts simulations by itself.</p>"
             "<p>Click <b>Explain last run</b> after a failed simulation, or ask a "
             "question below. <b>Sources…</b> shows which local files and line "
-            "ranges were used. <b>Settings</b> selects OpenCode CLI or "
+            "ranges were used. <b>Settings</b> selects Claude or "
             "offline-only mode and controls the knowledge index.</p>"
         )
 

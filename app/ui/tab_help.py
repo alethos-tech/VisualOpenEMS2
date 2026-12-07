@@ -1283,7 +1283,7 @@ Typical workflow
      use 3D Pattern + Play for the presentation film.
   5. Export MP4/GIF and CSV; commit the sweep run to keep all point data.
 """,
-    "AI Assistant": """AI ASSISTANT — error analysis, safe fixes and optional OpenCode
+    "AI Assistant": """AI ASSISTANT — error analysis, safe fixes and optional Claude
 
 What it is
   • A right-side dock (AI menu -> AI Assistant, Ctrl+Shift+A) with two parts:
@@ -1296,15 +1296,17 @@ What it is
     button click and can be undone with AI -> Undo AI change.
 
 Two modes
-  Offline only (default-safe choice)
+  Offline only (default)
     • The deterministic diagnosis and safe fixes work without any provider.
     • Nothing leaves the computer.
-  OpenCode CLI
-    • Uses the locally installed `opencode` command and its existing login /
-      subscription. No API key is stored in VisualopenEMS.
+  Claude (Anthropic API)
+    • Sends the prompt shown in "What the AI sees…" to the Anthropic API with
+      the official Python SDK (`pip install anthropic`).
+    • Sign in once with `ant auth login`, or set ANTHROPIC_API_KEY. No key is
+      stored in VisualopenEMS.
     • The prompt is sent only when you click Explain last run or Send.
-    • OpenCode is started in a neutral temporary directory and is instructed
-      not to use tools, read files or modify anything.
+    • Claude is given no tools: it cannot read files, run commands or change
+      anything on this computer. It only returns text.
 
 Where the data comes from
   • Project digest: name, unit, frequency range, mesh/solver settings, boundary,
@@ -1383,15 +1385,16 @@ Limitations and troubleshooting
     specific log line.
   • It cannot guarantee that an explanation is correct. Treat it as a ranked
     checklist, not as a replacement for the report or the solver log.
-  • OpenCode not found: set the command in AI -> AI settings or use the full
-    executable path. Offline mode still works.
-  • OpenCode not logged in: run `opencode auth` (or sign in through the normal
-    OpenCode client) once; VisualopenEMS does not handle your password.
+  • SDK missing: run `pip install anthropic` in the VisualopenEMS Python
+    environment. Offline mode still works.
+  • Not signed in: run `ant auth login` once, or set ANTHROPIC_API_KEY, then
+    restart VisualopenEMS. AI settings -> Test Claude checks the sign-in
+    without sending project data.
   • Timeout: increase the timeout in AI settings or choose a faster model.
   • No answer: check the timeout/log, try a smaller question, or switch to
     offline diagnosis.
-  • Model choice: leave the model empty for the OpenCode default, or enter a
-    provider/model ID in AI settings.
+  • Model choice: leave the model empty for claude-opus-5-5, or enter another
+    Claude model ID (e.g. claude-sonnet-5-5) in AI settings.
   • Local knowledge is lexical, not semantic: use concrete technical terms
     (PML, NF2FF, AddLumpedPort, end_criteria) for the best match. PDF, DOCX,
     images and binary files are not indexed. If no excerpt matches, the prompt
@@ -1406,7 +1409,7 @@ Limitations and troubleshooting
 
 What it is
   • AI -> Generate project... creates a new project from a validated template.
-  • AI -> Edit project with AI... asks OpenCode for a structured patch to the
+  • AI -> Edit project with AI... asks Claude for a structured patch to the
     current project.
   • Both paths are review-first: the candidate is built on a copy, checked by
     the structural preflight, shown as a diff/summary, and only then applied.
@@ -1425,7 +1428,7 @@ Templates (Generate project)
     is enabled only when the preflight has no errors; warnings are allowed.
 
 AI suggest
-  • Describe the target in natural language. OpenCode receives the template
+  • Describe the target in natural language. Claude receives the template
     catalogue and the parameter schema and must answer with one JSON object:
         {"template": "patch", "parameters": {...}, "assumptions": [...]}
   • The JSON is parsed defensively. Unknown templates/parameters or malformed
@@ -1494,7 +1497,7 @@ What this topic covers
   • How the AI features are built, not just how to click them. It is the
     in-app summary of docs/AI_IMPLEMENTATION_EN.md (English) and
     docs/AI_IMPLEMENTATION_DE.md (German).
-  • Phase 1: deterministic run diagnosis, optional OpenCode explanation and
+  • Phase 1: deterministic run diagnosis, optional Claude explanation and
     validated safe fixes.
   • Phase 2: template-based project generation, structured project patches and
     the structural preflight.
@@ -1520,7 +1523,7 @@ Data flow (error assistant)
     -> app/ai/context.py: project digest + log/script + knowledge excerpts
     -> build_prompt() with fixed role/safety instructions and language
     -> app/ai/worker.py: AiWorker (QThread, streaming)
-    -> app/ai/backend.py: OpenCodeBackend -> opencode run --format json
+    -> app/ai/backend.py: ClaudeBackend -> Anthropic Messages API (streaming)
     -> chat answer (read-only); user may select a FixProposal
     -> app/ai/fixes.py: validate/apply on a copy -> explicit Apply -> snapshot
 
@@ -1535,7 +1538,7 @@ Module map
   app/ai/fixes.py          allow-list, range/type checks, deep-copy apply
   app/ai/context.py        compact digest, log/script excerpts, redaction
   app/ai/knowledge.py      local roots, safe scan, chunks, ranking, [K#] hits
-  app/ai/backend.py        AiBackend, OpenCode CLI, MockBackend, JSONL parsing
+  app/ai/backend.py        AiBackend, ClaudeBackend, MockBackend, make_backend
   app/ai/worker.py         QThread with streaming and cancel signals
   app/ai/templates.py      seven validated project templates
   app/ai/project_patch.py  declarative patch operations and validation
@@ -1558,19 +1561,19 @@ Deterministic diagnosis
   • Issues are sorted error -> warning -> info and deduplicated.
   • The LLM is asked to explain this diagnosis, not to replace it.
 
-OpenCode backend
-  • Command: opencode run --format json --title <title> [--session <id>]
-    [--model <id>] <prompt>. The prompt is passed as one argument.
-  • On Windows the npm .cmd shim is resolved to the real opencode.exe next to
-    it, because cmd.exe would mangle multi-line prompts.
-  • Uses the existing OpenCode login/subscription; VisualopenEMS stores no
-    API key.
-  • Runs in a neutral temporary directory with stdin disabled, a hidden
-    console window, UTF-8 streams and a configurable timeout.
-  • JSONL events: text -> streamed to the chat; step_finish -> tokens/cost;
-    error -> readable failure. Unknown lines are ignored.
-  • The returned session ID gives follow-up questions continuity. New/Open
-    project, generated project and applied patch reset the session.
+Claude backend
+  • Uses the official Anthropic Python SDK: one streaming Messages API
+    request per question, default model claude-opus-5-5 (configurable).
+  • Text only: no tools are offered, so the model cannot read files, run
+    commands or reach the network on this computer.
+  • Credentials come from the SDK (ANTHROPIC_API_KEY, or an `ant auth login`
+    profile); VisualopenEMS stores no API key.
+  • Text is streamed to the chat; token counts are shown when the answer
+    ends. Refusals, auth/network errors and timeouts become readable errors.
+    On a safety refusal the API may retry on a fallback Claude model.
+  • Follow-up questions resend the earlier messages of the conversation,
+    kept in memory only (never written to disk). New/Open project, generated
+    project, applied patch and "New session" reset the conversation.
 
 Context, prompt and redaction
   • The project digest contains names, units, frequency range, boundary/PML,
@@ -1665,10 +1668,12 @@ Structural preflight
     an EM simulation.
 
 Settings (app_settings.json, git-ignored)
-  ai_provider (offline|opencode), ai_opencode_cmd, ai_model, ai_timeout_s,
+  ai_provider (offline|claude, default offline), ai_model, ai_timeout_s,
   ai_answer_language, ai_max_log_lines, ai_include_script,
   ai_knowledge_enabled, ai_knowledge_paths, ai_knowledge_max_chars.
-  Test OpenCode only checks whether the command resolves; it sends no prompt.
+  An old "opencode" provider setting is read as offline.
+  Test Claude only reads the model's metadata to check the sign-in; it sends
+  no prompt or project data.
   Check sources builds the local index and shows a sample; it sends nothing.
   Offline mode keeps diagnosis, fixes, templates, validation and preflight.
 

@@ -1,7 +1,7 @@
 # KI-Implementierung
 
 Dieses Dokument beschreibt die Implementierung der KI-Funktionen in
-VisualopenEMS: die deterministische Diagnose, das OpenCode-CLI-Backend,
+VisualopenEMS: die deterministische Diagnose, das Claude-Backend (Anthropic-API),
 Kontext- und Prompt-Aufbau, den lokalen Read-only-Index für
 OpenEMS/CSXCAD-Wissen, sichere Korrekturen, den Projektgenerator,
 strukturierte Projekt-Patches, den strukturellen Preflight, die Qt-Integration
@@ -22,7 +22,7 @@ Sicherheitsschranken liegen.
 2. [Architektur im Überblick](#2-architektur-im-überblick)
 3. [Modulübersicht](#3-modulübersicht)
 4. [Ablauf des Fehlerassistenten](#4-ablauf-des-fehlerassistenten)
-5. [OpenCode-Backend](#5-opencode-backend)
+5. [Claude-Backend](#5-claude-backend)
 6. [Kontext, Prompt und Redaktion](#6-kontext-prompt-und-redaktion)
 7. [Sichere Korrekturen und Undo](#7-sichere-korrekturen-und-undo)
 8. [Projektgenerierung](#8-projektgenerierung)
@@ -60,7 +60,7 @@ Sicherheitsschranken liegen.
   **AI → Undo AI change** nach einer übernommenen Korrektur oder einem Patch
   erhalten.
 - **Nachvollziehbarkeit.** Der exakte Prompt lässt sich über **What AI sees**
-  anzeigen; Antworten melden Token-Zahlen und Kosten, wenn OpenCode sie liefert.
+  anzeigen; Antworten melden Eingabe-/Ausgabe-Token, wenn die API sie liefert.
 
 ### Nicht-Ziele (aktuelle Implementierung)
 
@@ -99,8 +99,8 @@ build_prompt() -> feste Anweisungen + Zitate    (app/ai/context.py)
 AiWorker (QThread)                              (app/ai/worker.py)
         │
         ▼
-OpenCodeBackend: opencode run --format json     (app/ai/backend.py)
-        │  JSONL-Events: text, step_finish, error
+ClaudeBackend: Anthropic Messages API (Stream)  (app/ai/backend.py)
+        │  Text-Stream, finale Nachricht (usage, stop_reason)
         ▼
 Chat-Antwort (nur lesend)
         │
@@ -146,20 +146,20 @@ preflight(candidate)                JSON-Patch parsen -> auf Kopie anwenden
 | `app/ai/fixes.py` | Strikte Allow-List, Typ-/Bereichsprüfung, Deep-Copy-Anwendung, Projekt-JSON-Roundtrip, optionales In-Place-Commit. |
 | `app/ai/context.py` | Kompakter Projektdigest, gefilterte Log-/Skriptauszüge, Redaktion und Prompt-Aufbau mit Längenlimits. |
 | `app/ai/knowledge.py` | Qt-freie Read-only-Wurzeln, sicherer Textscan, Zeilen-Chunks, BM25-ähnliches Ranking, Versionserkennung und 120-s-Indexcache. |
-| `app/ai/backend.py` | `AiBackend`-Interface, `OpenCodeBackend` (`opencode run --format json`), `MockBackend`, JSONL-Event-Parsing. |
+| `app/ai/backend.py` | `AiBackend`-Interface, `ClaudeBackend` (Anthropic-Python-SDK, gestreamte Messages API), `MockBackend`, `make_backend`, Gesprächsverlauf nur im Speicher, lesbare SDK-Fehler. |
 | `app/ai/worker.py` | `AiWorker` (Qt-Thread) mit Streaming-Chunks, Done/Failed-Signalen und Abbruch. |
 | `app/ai/templates.py` | Vorlagenregister, Parameterschema und reine Fabriken für sieben validierte Designs. |
 | `app/ai/preflight.py` | Strukturelle Kandidatenprüfung; kein Mesh-Build und kein Solver. |
 | `app/ai/project_patch.py` | Deklarative Patch-Operationen, strikte Schema-Prüfung, Diff-Text und Copy-on-Write-Anwendung. |
 | `app/ai/generation.py` | Defensives JSON-Extrahieren/-Validieren für Vorlagenvorschläge und Projekt-Patches sowie Prompt-Builder. |
 | `app/ui/ai_panel.py` | Rechtes Dock: Diagnoseansicht, Fix-Liste, Diff, Chat, Wissensstatus, Quellen und Prompt-Vorschau. |
-| `app/ui/ai_settings_dialog.py` | Provider, Kommando, Modell, Timeout, Sprache, Kontext- und Wissenschafts-Einstellungen. |
+| `app/ui/ai_settings_dialog.py` | Provider, Modell, Test Claude, Timeout, Sprache, Kontext- und Wissenschafts-Einstellungen. |
 | `app/ui/project_generator.py` | Vorlagenformular, KI-Vorschlag, Vorschau/Preflight, Erzeugen. |
 | `app/ui/project_patch_dialog.py` | Anweisung, KI-Vorschlag, Diff/Preflight, Apply. |
 | `app/ui/main_window.py` | AI-Dock/Menü-Verdrahtung, Run-Report-Erfassung, Fehlerboxen, Apply/Undo, Projektinstallation, Wissensabruf und Result-Invalidierung. |
 | `app/settings.py` | `ai_*`-Einstellungen und Defaults. |
 | `build_exe.py` | PyInstaller-Hidden-Imports für die KI-Module und Dialoge. |
-| `tests/test_ai_assistant.py` | Phase-1-Unit-Tests: Diagnose, Fixes, Kontext, Backend-Parsing. |
+| `tests/test_ai_assistant.py` | Phase-1-Unit-Tests: Diagnose, Fixes, Kontext, Claude-Backend (mit Fake-Client) und Migration alter Einstellungen. |
 | `tests/test_ai_phase2.py` | Phase-2-Unit-Tests: Vorlagen, Preflight, Patch-Schema, JSON-Extraktion. |
 | `tests/test_ai_knowledge.py` | Wissenstests: Wurzeln, sicherer Scan, Chunking, Ranking, Budget, Cache, Versionen, deutsche Aliase und Prompt-Zitate. |
 | `tests/ai_assistant_smoke.py` | Offscreen-GUI-Smoke für AI-Dock, Diagnose, Apply/Undo, lokales Wissen und Prompt-Vorschau. |
@@ -255,72 +255,79 @@ wird nur dann explizit gekürzt, wenn er allein das Budget überschreitet. Die
 
 `AiWorker` ist ein `QThread`. Er ruft `backend.run(...)` auf, wobei `on_text` mit
 einem Qt-Signal verbunden ist. Dadurch erscheinen Textstücke im Chat, während
-OpenCode noch läuft. `cancel()` setzt ein Flag und beendet den Prozess. Es kann
-immer nur eine Anfrage laufen; das Dock deaktiviert die Eingabe währenddessen
-und aktiviert **Stop**.
+Claude noch antwortet. `cancel()` setzt ein Flag und schließt den
+Antwort-Stream. Es kann immer nur eine Anfrage laufen; das Dock deaktiviert die
+Eingabe währenddessen und aktiviert **Stop**.
 
 Nach Abschluss speichert `MainWindow` die Session-ID, hängt die Antwort an,
-meldet die Zeichenzahl und übernimmt Token-Zahlen/Kosten aus dem
-`step_finish`-Event, falls vorhanden. In diesem Schritt wird kein Projektfeld
-verändert.
+meldet die Zeichenzahl und übernimmt die Eingabe-/Ausgabe-Token aus der finalen
+Nachricht, falls vorhanden. In diesem Schritt wird kein Projektfeld verändert.
 
 ---
 
-## 5. OpenCode-Backend
+## 5. Claude-Backend
 
-`OpenCodeBackend` nutzt die lokal installierte OpenCode-CLI und deren
-bestehende Anmeldung/Subskription. VisualopenEMS speichert keinen API-Key.
+`ClaudeBackend` spricht über das offizielle Anthropic-Python-SDK
+(`pip install anthropic`) mit Claude. Es wird nur verwendet, wenn unter
+**AI settings → Provider** die Option **Claude (Anthropic API)** gewählt ist
+(`ai_provider = "claude"`). Standard ist **Offline only**; dann liefert
+`make_backend()` `None`, und es wird nichts gesendet. VisualopenEMS speichert
+keinen API-Key.
 
-### 5.1 Kommando
+### 5.1 Anfrage
 
-```text
-opencode run --format json --title <title> [--session <id>] [--model <id>] <prompt>
-```
+Jede Frage ist genau eine gestreamte Messages-API-Anfrage:
 
-Der Prompt wird als ein Argument übergeben. Unter Windows ist der npm-Launcher
-ein `.cmd`-Shim, der Argumente über `cmd.exe` leitet und mehrzeilige Argumente
-verstümmelt. `resolved_command()` löst deshalb einen `.cmd`/`.bat`-Shim auf die
-echte `opencode.exe` daneben auf:
+- `model`: `ai_model`, sofern es eine Claude-Modell-ID ist (beginnt mit
+  `claude-`, z. B. `claude-sonnet-5-5`); leere oder andere Werte fallen auf den
+  Default `claude-opus-5-5` zurück (`resolve_model()`).
+- `system`: eine feste Anweisung, dass der Assistent keine Tools hat und nur
+  aus dem Kontext der Nachricht antwortet.
+- `messages`: frühere Nachrichten desselben Gesprächs plus der neue Prompt
+  (siehe 5.4).
+- Es werden keine `tools` angeboten. Claude liefert nur Text; es kann keine
+  Dateien lesen, keine Befehle ausführen und nichts auf diesem Rechner
+  erreichen.
 
-```text
-<prefix>/node_modules/@opencode/cli/bin/opencode.exe
-```
+Bei Modellen, die das unterstützen, aktiviert die Anfrage den serverseitigen
+Fallback: Bei einer Sicherheitsverweigerung kann die API die Anfrage mit einem
+Fallback-Claude-Modell wiederholen. Das tatsächlich antwortende Modell steht in
+den Reply-Metadaten.
 
-Ist nur der Shim verfügbar, werden Zeilenumbrüche als letzter Ausweg
-abgeflacht, statt den Kontext stillschweigend zu verlieren.
+### 5.2 Anmeldedaten und Umgebung
 
-### 5.2 Prozessumgebung
+- Die Anmeldedaten löst das SDK auf, nicht VisualopenEMS: ein mit
+  `ant auth login` angelegtes Profil (Anmeldung an der Anthropic Console) oder
+  die Umgebungsvariable `ANTHROPIC_API_KEY`.
+- Fehlt das Paket `anthropic`, schlägt die Anfrage sofort mit einem
+  Installationshinweis (`pip install anthropic`) fehl; die Offline-Funktionen
+  bleiben nutzbar.
+- Timeout-Timer (Default 180 s, einstellbar 30…1800 s) schließt den Stream und
+  liefert einen Timeout-Fehler.
+- Cancel schließt den Stream und liefert „Request cancelled.“
 
-- Arbeitsverzeichnis: ein neutrales temporäres Verzeichnis
-  (`%TEMP%/visualopenems-ai`), nicht das Projekt- oder Arbeitsverzeichnis.
-- `stdin=DEVNULL`, stdout/stderr gepuffert, UTF-8 mit Replacement.
-- `OPENCODE_DISABLE_AUTOUPDATE=1` und `NO_COLOR=1`.
-- Verstecktes Konsolenfenster unter Windows (`hidden_console_kwargs()`).
-- Timeout-Timer (Default 180 s, einstellbar 30…1800 s) beendet den Prozess.
-- Cancel beendet den Prozess und liefert „Request cancelled.“
+### 5.3 Streaming und Fehler
 
-### 5.3 JSONL-Events
+Text-Deltas aus dem Stream werden an die Antwort angehängt und an die UI
+weitergereicht. Nach dem Stream liefert die finale Nachricht `usage`
+(Eingabe-/Ausgabe-Token), `stop_reason` und das antwortende Modell.
 
-Jede stdout-Zeile wird einzeln geparst. Unbekannte oder unvollständige Zeilen
-werden zu `{"type": "raw"}` und ignoriert.
-
-| Event | Behandlung |
-|-------|------------|
-| `text` mit `part.type == "text"` | `part.text` anhängen; an die UI streamen. |
-| `step_finish` | `tokens`, `cost`, `reason` in die Reply-Metadaten übernehmen. |
-| `error` | Eine lesbare Fehlermeldung sammeln. |
-| alles andere | Ignorieren. |
-
-Wurde kein Text erzeugt, werden Fehlertext, der stderr-Rest (letzte 6.000
-Zeichen) oder der Exit-Code als Fehler zurückgegeben. Prompts über 28.000
-Zeichen werden vor dem CLI-Aufruf mit einem expliziten Marker gekürzt.
+| Situation | Behandlung |
+|-----------|------------|
+| `stop_reason == "refusal"` (nach einem eventuellen Fallback) | Als Fehler angezeigt („Claude declined this request.“). |
+| `stop_reason == "max_tokens"` | Antwort bleibt erhalten und wird als abgeschnitten markiert. |
+| Authentifizierung, Berechtigung, unbekanntes Modell, Rate-Limit, Verbindungs- oder API-Fehler | In eine lesbare Meldung übersetzt (`describe_error()`), inklusive Anmeldehinweis. |
+| Kein Text zurückgegeben | „Claude returned no text.“ |
 
 ### 5.4 Sessions
 
-Die von OpenCode zurückgegebene Session-ID wird in `_ai_session_id` gespeichert
-und für Folgefragen im selben Projekt wiederverwendet. Das gibt dem Chat
-Kontinuität, ohne die ganze Historie erneut zu senden. Neues/Öffnen eines
-Projekts, generiertes Projekt und angewendeter Patch setzen die Session zurück.
+Die API selbst ist zustandslos. `ClaudeBackend` hält die Nachrichten jedes
+Gesprächs unter einer lokalen Session-ID nur im Arbeitsspeicher (nie auf der
+Festplatte). Diese ID steht in `_ai_session_id`; Folgefragen im selben Projekt
+senden die früheren Nachrichten erneut mit, damit der Chat Kontinuität hat.
+Neues/Öffnen eines Projekts, generiertes Projekt, angewendeter Patch und
+**Clear** im Dock (neue KI-Session) setzen das Gespräch zurück; die nächste
+Frage beginnt ohne frühere Nachrichten.
 
 ### 5.5 Backend-Interface
 
@@ -334,8 +341,8 @@ class AiBackend:
 ```
 
 `AiReply` trägt `text`, `session_id`, `meta` und `error`. `MockBackend` ist eine
-deterministische Implementierung für Tests und GUI-Smokes. Ein künftiges
-Copilot-SDK-Backend muss nur dieses Interface erfüllen; Diagnose, Kontext, Fixes
+deterministische Implementierung für Tests und GUI-Smokes. Ein anderes
+Backend muss nur dieses Interface erfüllen; Diagnose, Kontext, Fixes
 und UI bleiben unverändert.
 
 ---
@@ -779,10 +786,9 @@ Gespeichert in `app_settings.json` (git-ignoriert):
 
 | Key | Default | Bedeutung |
 |-----|---------|-----------|
-| `ai_provider` | `opencode` | `offline` oder `opencode`. |
-| `ai_opencode_cmd` | `opencode` | Kommando oder vollständiger CLI-Pfad. |
-| `ai_model` | leer | Optionale Provider-/Modell-ID; leer = OpenCode-Default. |
-| `ai_timeout_s` | `180` | Prozess-Timeout in Sekunden (30…1800). |
+| `ai_provider` | `offline` | `offline` oder `claude` (ausdrückliches Opt-in). Ein alter Wert `opencode` wird als `offline` geladen. |
+| `ai_model` | leer | Optionale Claude-Modell-ID (z. B. `claude-sonnet-5-5`); leer oder kein Claude-Modell = `claude-opus-5-5`. |
+| `ai_timeout_s` | `180` | Anfrage-Timeout in Sekunden (30…1800). |
 | `ai_answer_language` | `auto` | `auto`, `de` oder `en`. |
 | `ai_max_log_lines` | `160` | Maximale gefilterte Logzeilen im Prompt. |
 | `ai_include_script` | `true` | Skriptauszug mitsenden. |
@@ -790,13 +796,15 @@ Gespeichert in `app_settings.json` (git-ignoriert):
 | `ai_knowledge_paths` | leer | Zusätzliche Ordner/Dateien; `;`, Zeilenumbruch oder Plattformtrenner. |
 | `ai_knowledge_max_chars` | `8000` | Zeichenbudget für Wissensauszüge (begrenzt auf 1.200…24.000). |
 
-**AI settings → Test OpenCode** prüft nur, ob das Kommando auflösbar ist. Es
-sendet keinen Prompt. **Check sources** baut den Index mit den aktuellen
+**AI settings → Test Claude** prüft, ob das Anthropic-SDK installiert ist und
+die Anmeldung funktioniert, indem es nur die Metadaten des gewählten Modells
+liest (`models.retrieve`). Es sendet weder Prompt noch Projektdaten.
+**Check sources** baut den Index mit den aktuellen
 Dialogwerten, zeigt einen Beispielabruf und sendet nichts.
 
 Der Offline-Modus lässt Diagnose, Fixes, Vorlagen, Patch-Validierung, Preflight
-und lokale Wissenssuche vollständig verfügbar. Es wird kein Providerprozess
-gestartet.
+und lokale Wissenssuche vollständig verfügbar. Es wird keine Anfrage
+gesendet.
 
 ---
 
@@ -804,8 +812,9 @@ gestartet.
 
 ### Daten, die das Programm verlassen
 
-Nur wenn der Nutzer **Explain last run**, **Send**, **AI suggest** oder
-**Ask AI for proposal** klickt:
+Nur wenn als Provider **Claude (Anthropic API)** gewählt ist und der Nutzer
+**Explain last run**, **Send**, **AI suggest** oder **Ask AI for proposal**
+klickt, geht der in **What AI sees** gezeigte Prompt an Anthropic. Er enthält:
 
 - der kompakte Projektdigest (nicht das vollständige Projekt-JSON),
 - der gerenderte Run-Report, das gefilterte Log und optional der Skriptauszug,
@@ -814,9 +823,13 @@ Nur wenn der Nutzer **Explain last run**, **Send**, **AI suggest** oder
   (nur wenn lokales Wissen aktiviert ist),
 - bei der Generierung: Vorlagenkatalog/Schema oder Projektdigest und Anweisung.
 
+Folgefragen senden zusätzlich die früheren Nachrichten desselben Gesprächs mit;
+dieser Verlauf liegt nur im Arbeitsspeicher und wird nie auf die Festplatte
+geschrieben.
+
 Keine Projektdatei wird hochgeladen. Kein Arbeitsverzeichnis wird gemountet.
-OpenCode läuft in einem neutralen temporären Verzeichnis mit deaktiviertem
-`stdin`.
+Claude erhält keine Tools und kann daher keine Dateien lesen, keine Befehle
+ausführen und nichts auf diesem Rechner erreichen.
 
 ### Datenschutz der lokalen Wissenssuche
 
@@ -841,17 +854,20 @@ außerhalb des Benutzerprofils, Hostnamen, Materialnamen oder Kommentare können
 weiterhin sichtbar sein. Der Vorschaudialog ist die letzte Kontrolle vor dem
 Senden.
 
-### Hinweis zum externen Prozess
+### Hinweis zum externen Dienst
 
-VisualopenEMS weist das Modell an, keine Tools zu verwenden und keine Dateien zu
-lesen/schreiben. OpenCode ist aber ein separates Programm. Seine eigenen
-Berechtigungen, Konfiguration und Sandbox bestimmen, was technisch möglich ist.
-Für sensible Umgebungen:
+Die Claude-Anfrage enthält keine Tools; das Modell hat also technisch keine
+Möglichkeit, auf diesem Rechner zu handeln. Es liefert nur Text, und jede
+Projektänderung durchläuft weiterhin die unten genannten Schranken. Der Prompt
+selbst wird jedoch von Anthropic verarbeitet, zu den Bedingungen des
+angemeldeten Kontos. Für sensible Umgebungen:
 
-- Offline-Modus verwenden,
-- OpenCode-Konfiguration/Berechtigungen einschränken,
+- Offline-Modus verwenden (Standard),
 - den Prompt in **What AI sees** prüfen,
-- die Anwendung in einem isolierten Konto oder einer VM betreiben.
+- den Kontext verkleinern (weniger Logzeilen, kein Skriptauszug, lokales
+  Wissen aus),
+- prüfen, ob die Datenbedingungen des Anthropic-Kontos zu den eigenen
+  Anforderungen passen.
 
 ### Schranken für Projektänderungen
 
@@ -880,7 +896,9 @@ python -m pytest tests -q
 Relevante Dateien:
 
 - `tests/test_ai_assistant.py` — Diagnose-Codes, Safe-Fix-Validierung,
-  Kontext-Digest/Redaktion, Prompt-Aufbau, OpenCode-Event-Parsing.
+  Kontext-Digest/Redaktion, Prompt-Aufbau, Claude-Backend mit Fake-Client
+  (Streaming, Gesprächsverlauf, Verweigerung, Abbruch, Default-Modell) und
+  das Laden alter `opencode`-Einstellungen als offline.
 - `tests/test_ai_phase2.py` — jede Vorlage baut und besteht den Preflight;
   unbekannte Vorlagen/Parameter/Operationen/Felder werden abgelehnt; Patches
   werden auf einer Kopie angewendet; JSON-Extraktion aus Markdown;
@@ -912,17 +930,18 @@ und nicht trivial ist.
 
 ### Live-Verifikation
 
-Der echte OpenCode-Pfad wurde geprüft mit:
+Für eine manuelle Prüfung des echten Claude-Pfads eignen sich:
 
-- einem Vorlagenvorschlag für einen 2,45-GHz-FR4-Patch,
-- einem strukturierten Patch mit `set_sim`, `set_port` und `set_variable`,
-- einem anschließenden Preflight ohne Fehler,
-- lokalem Abruf für PML-, `AddLumpedPort`- und NF2FF-Fragen mit sichtbaren
+- ein Vorlagenvorschlag für einen 2,45-GHz-FR4-Patch,
+- ein strukturierter Patch mit `set_sim`, `set_port` und `set_variable`,
+- ein anschließender Preflight ohne Fehler,
+- lokaler Abruf für PML-, `AddLumpedPort`- und NF2FF-Fragen mit sichtbaren
   **Sources…**-Einträgen und Versionserkennung (openEMS 0.0.36/0.37, CSXCAD
   0.6.3/0.7.0, easyMesh 0.0.1, VisualopenEMS 0.12.0 auf dem Entwicklungsrechner).
 
-Die Live-Verifikation hängt von der lokalen OpenCode-Installation und Anmeldung
-ab und ist nicht Teil der automatisierten Testsuite.
+Die Live-Verifikation braucht das Paket `anthropic` und eine gültige Anmeldung
+(`ant auth login` oder `ANTHROPIC_API_KEY`) und ist nicht Teil der
+automatisierten Testsuite.
 
 ---
 
@@ -1006,7 +1025,8 @@ Test mit einem synthetischen Report ergänzen.
 - Keine Mehrvariablen-Optimierung, kein Study-Objekt, keine autonome Run-Schleife
   und kein Parameter-Optimierer.
 - Keine Bild-/Screenshot-Eingabe.
-- OpenCode-Berechtigungen liegen außerhalb der Kontrolle von VisualopenEMS.
+- Mit Claude als Provider wird der Prompt von Anthropic verarbeitet; was dort
+  damit geschieht, liegt außerhalb der Kontrolle von VisualopenEMS.
 
 ### Später geplant (nicht implementiert)
 

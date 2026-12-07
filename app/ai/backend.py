@@ -1,24 +1,55 @@
 """Backends for the AI assistant.
 
-Phase 1 uses the OpenCode CLI in one-shot JSON mode.  The command consumes the
-existing OpenCode login/subscription and does not require an API key in the
-VisualopenEMS settings.  A small protocol keeps the UI independent of the
-provider, so a Copilot SDK or OpenAI-compatible backend can be added later.
+The language-model backend talks to Claude through the official Anthropic
+Python SDK (``pip install anthropic``).  It only exchanges text: the model is
+given no tools, so it cannot read files, run commands or reach the network on
+this machine.  Everything it receives is the prompt the user can inspect in
+"What the AI sees…".
+
+Credentials are resolved by the SDK, never stored in the VisualopenEMS
+settings: ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_AUTH_TOKEN`` in the environment,
+or a profile created with ``ant auth login``.
+
+A small protocol keeps the UI independent of the provider; ``make_backend``
+returns ``None`` in offline mode, in which case nothing is ever sent.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import subprocess
-import tempfile
+import importlib.util
 import threading
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from app.winproc import hidden_console_kwargs
+#: Model used when the settings leave the model empty.
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+
+#: Models that accept the server-side refusal fallback (``fallbacks="default"``).
+_FALLBACK_MODELS = {
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+}
+_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+_MAX_TOKENS = 32000
+
+_SYSTEM_PROMPT = (
+    "You are the AI assistant inside VisualopenEMS, a desktop GUI for openEMS "
+    "FDTD electromagnetic simulations. You have no tools: answer only from the "
+    "project context, logs and documentation excerpts in the user's message. "
+    "When the message asks for a specific output format (for example JSON), "
+    "follow it exactly."
+)
+
+#: Conversation history per session, kept in this process only (never saved
+#: to disk).  Each entry is the ``messages`` list sent to the API.
+_SESSIONS: dict[str, list[Any]] = {}
+_SESSIONS_LOCK = threading.Lock()
 
 
 @dataclass
@@ -55,84 +86,105 @@ class AiBackend:
         pass
 
 
-class OpenCodeBackend(AiBackend):
-    """One-shot prompt through ``opencode run --format json``."""
+def anthropic_sdk_installed() -> bool:
+    """True when the ``anthropic`` package can be imported."""
+    try:
+        return importlib.util.find_spec("anthropic") is not None
+    except (ImportError, ValueError):
+        return False
 
-    name = "OpenCode CLI"
 
-    def __init__(self, command: str = "opencode") -> None:
-        self.command = str(command or "opencode").strip() or "opencode"
-        self._proc: subprocess.Popen | None = None
+def resolve_model(model: str) -> str:
+    """Return a Claude model ID; empty or non-Claude values use the default."""
+    value = str(model or "").strip()
+    if not value or not value.startswith("claude-"):
+        return DEFAULT_CLAUDE_MODEL
+    return value
+
+
+def forget_session(session_id: str) -> None:
+    """Drop the in-memory history of one conversation."""
+    with _SESSIONS_LOCK:
+        _SESSIONS.pop(str(session_id or ""), None)
+
+
+_SIGN_IN_HINT = (
+    "Sign in with 'ant auth login' (Anthropic Console account), or set the "
+    "ANTHROPIC_API_KEY environment variable, then restart VisualopenEMS."
+)
+
+
+def describe_error(exc: BaseException) -> str:
+    """Readable message for SDK errors, most specific first."""
+    try:
+        import anthropic
+    except ImportError:  # pragma: no cover - checked before any request
+        return str(exc)
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "Claude rejected the credentials. " + _SIGN_IN_HINT
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return f"Claude denied access for this account or model: {exc.message}"
+    if isinstance(exc, anthropic.NotFoundError):
+        return f"Unknown Claude model or endpoint: {exc.message}"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Claude is rate limited for this account. Try again later."
+    if isinstance(exc, anthropic.BadRequestError):
+        return f"Claude rejected the request: {exc.message}"
+    if isinstance(exc, anthropic.APITimeoutError):
+        return "Claude did not answer in time."
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Claude API error ({exc.status_code}): {exc.message}"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "Could not reach the Claude API. Check the network connection."
+    if isinstance(exc, anthropic.AnthropicError):
+        text = str(exc)
+        lowered = text.lower()
+        if "api_key" in lowered or "auth" in lowered or "credential" in lowered:
+            return "No Claude credentials found. " + _SIGN_IN_HINT
+        return text
+    return str(exc)
+
+
+class ClaudeBackend(AiBackend):
+    """Text-only requests to Claude through the Anthropic Messages API."""
+
+    name = "Claude"
+
+    def __init__(self, client: Any = None) -> None:
+        #: injected client (tests); otherwise created per request
+        self._client = client
+        self._stream: Any = None
+        self._lock = threading.Lock()
         self._cancelled = False
         self._timed_out = False
-        self._lock = threading.Lock()
-        self._stderr = ""
-        self._last_error = ""
-
-    def resolved_command(self) -> str:
-        command = self.command
-        if os.path.sep in command or (os.path.altsep and os.path.altsep in command):
-            candidate = command if Path(command).is_file() else ""
-        else:
-            candidate = shutil.which(command) or ""
-        if not candidate:
-            return ""
-        # The npm launcher is a .cmd shim that passes arguments through cmd.exe,
-        # which mangles multi-line prompts on Windows.  Resolve the real CLI
-        # executable next to the shim so the prompt reaches OpenCode intact.
-        path = Path(candidate)
-        if path.suffix.lower() in (".cmd", ".bat"):
-            sibling = (
-                path.parent
-                / "node_modules"
-                / "@opencode"
-                / "cli"
-                / "bin"
-                / "opencode.exe"
-            )
-            if sibling.is_file():
-                return str(sibling)
-        return candidate
 
     def is_available(self) -> bool:
-        return bool(self.resolved_command())
+        return self._client is not None or anthropic_sdk_installed()
+
+    def _make_client(self, timeout: int) -> Any:
+        if self._client is not None:
+            return self._client
+        import anthropic
+
+        # Credentials come from the environment or an `ant auth login` profile.
+        return anthropic.Anthropic(timeout=float(timeout), max_retries=2)
 
     def cancel(self) -> None:
         self._cancelled = True
-        self._terminate()
+        self._close_stream()
 
-    def _terminate(self) -> None:
+    def _on_timeout(self) -> None:
+        self._timed_out = True
+        self._close_stream()
+
+    def _close_stream(self) -> None:
         with self._lock:
-            proc = self._proc
-        if proc is not None and proc.poll() is None:
+            stream = self._stream
+        if stream is not None:
             try:
-                proc.terminate()
-            except OSError:
+                stream.close()
+            except Exception:  # noqa: BLE001 - closing must never raise
                 pass
-
-    def _drain_stderr(self, proc: subprocess.Popen) -> None:
-        try:
-            if proc.stderr is None:
-                return
-            for line in proc.stderr:
-                self._stderr = (self._stderr + line)[-6000:]
-        except Exception:  # noqa: BLE001 - never break the worker
-            return
-
-    @staticmethod
-    def parse_event_line(line: str) -> dict:
-        """Parse one JSON line of ``opencode run --format json``.
-
-        Unknown/partial lines are returned as ``{"type": "raw", ...}`` so the
-        caller can ignore log noise without failing the whole request.
-        """
-        try:
-            payload = json.loads(str(line or "").strip())
-            if isinstance(payload, dict):
-                return payload
-        except (TypeError, ValueError):
-            pass
-        return {"type": "raw", "text": str(line or "").strip()}
 
     def run(
         self,
@@ -148,159 +200,128 @@ class OpenCodeBackend(AiBackend):
     ) -> AiReply:
         self._cancelled = False
         self._timed_out = False
-        self._stderr = ""
-        self._last_error = ""
-        command = self.resolved_command()
-        if not command:
+        if not self.is_available():
             return AiReply(
                 error=(
-                    f"OpenCode command '{self.command}' was not found. Install "
-                    "OpenCode or set the command in AI settings."
+                    "The Anthropic Python SDK is not installed. Run "
+                    "'pip install anthropic' in the VisualopenEMS Python "
+                    "environment, or switch to offline mode."
                 )
             )
 
-        workdir = Path(cwd) if cwd else (
-            Path(tempfile.gettempdir()) / "visualopenems-ai"
-        )
-        try:
-            workdir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            workdir = Path(tempfile.gettempdir())
+        model_id = resolve_model(model)
+        session = str(session_id or "")
+        with _SESSIONS_LOCK:
+            history = list(_SESSIONS.get(session, [])) if session else []
+        if not session:
+            session = f"claude-{uuid.uuid4().hex}"
+        messages = history + [{"role": "user", "content": str(prompt or "")}]
 
-        args = [command, "run", "--format", "json", "--title", str(title or "VisualopenEMS AI")]
-        if session_id:
-            args.extend(["--session", str(session_id)])
-        if model:
-            args.extend(["--model", str(model)])
-        # Keep the command line below the Windows CreateProcess limit.
-        text = str(prompt or "")
-        if len(text) > 28000:
-            text = text[:27900] + "\n... [prompt truncated by VisualopenEMS]"
-        # A .cmd/.bat shim goes through cmd.exe, which truncates multi-line
-        # arguments.  The npm shim is normally resolved to opencode.exe above;
-        # as a last resort flatten newlines instead of silently losing context.
-        if Path(command).suffix.lower() in (".cmd", ".bat"):
-            text = " ".join(text.splitlines())
-        args.append(text)
-
-        env = os.environ.copy()
-        env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
-        env["NO_COLOR"] = "1"
-        kwargs = dict(
-            cwd=str(workdir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
+        request: dict[str, Any] = dict(
+            model=model_id,
+            max_tokens=_MAX_TOKENS,
+            system=_SYSTEM_PROMPT,
+            messages=messages,
         )
-        try:
-            proc = subprocess.Popen(args, **kwargs, **hidden_console_kwargs())
-        except OSError as exc:  # noqa: BLE001 - show a useful message
-            return AiReply(error=f"Could not start OpenCode: {exc}")
-
-        with self._lock:
-            self._proc = proc
-        stderr_thread = threading.Thread(
-            target=self._drain_stderr, args=(proc,), daemon=True
-        )
-        stderr_thread.start()
+        if model_id in _FALLBACK_MODELS:
+            # On a safety refusal the API retries on a suitable fallback model.
+            request["betas"] = [_FALLBACK_BETA]
+            request["fallbacks"] = "default"
 
         timeout = max(10, int(timeout_s or 180))
         timer = threading.Timer(timeout, self._on_timeout)
         timer.daemon = True
-        timer.start()
 
         text_parts: list[str] = []
-        session = str(session_id or "")
-        meta: dict = {}
+        final: Any = None
         error_text = ""
         try:
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                if should_stop is not None and should_stop():
-                    self._cancelled = True
-                    self._terminate()
-                    break
-                event = self.parse_event_line(line.lstrip("\ufeff"))
-                kind = str(event.get("type") or "")
-                sid = str(event.get("sessionID") or "")
-                if sid:
-                    session = sid
-                if kind == "text":
-                    part = event.get("part") or {}
-                    if str(part.get("type") or "") == "text":
-                        chunk = str(part.get("text") or "")
-                        if chunk:
-                            text_parts.append(chunk)
-                            if on_text is not None:
-                                try:
-                                    on_text(chunk)
-                                except Exception:  # noqa: BLE001
-                                    pass
-                elif kind == "step_finish":
-                    part = event.get("part") or {}
-                    if isinstance(part.get("tokens"), dict):
-                        meta["tokens"] = part.get("tokens")
-                    if part.get("cost") is not None:
-                        meta["cost"] = part.get("cost")
-                    if part.get("reason"):
-                        meta["reason"] = part.get("reason")
-                elif kind == "error":
-                    err = event.get("error") or {}
-                    if isinstance(err, dict):
-                        error_text = str(
-                            err.get("message") or err.get("type") or err
-                        )
-                    else:
-                        error_text = str(err)
-            try:
-                exit_code = proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._terminate()
-                try:
-                    exit_code = proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    exit_code = None
+            client = self._make_client(timeout)
+            messages_api = (
+                client.beta.messages if "betas" in request else client.messages
+            )
+            timer.start()
+            with messages_api.stream(**request) as stream:
+                with self._lock:
+                    self._stream = stream
+                for chunk in stream.text_stream:
+                    if should_stop is not None and should_stop():
+                        self._cancelled = True
+                        break
+                    if not chunk:
+                        continue
+                    text_parts.append(chunk)
+                    if on_text is not None:
+                        try:
+                            on_text(chunk)
+                        except Exception:  # noqa: BLE001
+                            pass
+                if not (self._cancelled or self._timed_out):
+                    final = stream.get_final_message()
+        except Exception as exc:  # noqa: BLE001 - surface a readable error
+            if not (self._cancelled or self._timed_out):
+                error_text = describe_error(exc)
         finally:
             timer.cancel()
-            if proc.poll() is None:
-                self._terminate()
-            try:
-                stderr_thread.join(timeout=1.0)
-            except Exception:  # noqa: BLE001
-                pass
             with self._lock:
-                self._proc = None
+                self._stream = None
 
         answer = "".join(text_parts).strip()
+        meta: dict = {"model": model_id}
+        if final is not None:
+            usage = getattr(final, "usage", None)
+            if usage is not None:
+                meta["tokens"] = {
+                    "input": getattr(usage, "input_tokens", None),
+                    "output": getattr(usage, "output_tokens", None),
+                }
+            meta["reason"] = getattr(final, "stop_reason", "")
+            served_by = getattr(final, "model", "")
+            if served_by:
+                meta["model"] = served_by
+
         if self._cancelled:
             return AiReply(
-                text=answer,
-                session_id=session,
-                meta=meta,
+                text=answer, session_id=session, meta=meta,
                 error="Request cancelled.",
             )
         if self._timed_out:
             return AiReply(
-                text=answer,
-                session_id=session,
-                meta=meta,
-                error=f"OpenCode did not answer within {timeout} seconds.",
+                text=answer, session_id=session, meta=meta,
+                error=f"Claude did not answer within {timeout} seconds.",
+            )
+        if error_text:
+            return AiReply(text=answer, session_id=session, meta=meta, error=error_text)
+        if final is not None and getattr(final, "stop_reason", "") == "refusal":
+            details = getattr(final, "stop_details", None)
+            explanation = getattr(details, "explanation", "") if details else ""
+            return AiReply(
+                text=answer, session_id=session, meta=meta,
+                error="Claude declined this request."
+                + (f" {explanation}" if explanation else ""),
             )
         if not answer:
-            detail = error_text or self._stderr.strip()
-            if not detail:
-                detail = f"OpenCode exited with code {exit_code} without text."
-            return AiReply(session_id=session, meta=meta, error=detail[-3000:])
+            return AiReply(
+                session_id=session, meta=meta,
+                error="Claude returned no text.",
+            )
+        if final is not None and getattr(final, "stop_reason", "") == "max_tokens":
+            answer += "\n\n[Answer cut off at the output limit.]"
+
+        # Remember the exchange (assistant content unchanged) for follow-ups.
+        with _SESSIONS_LOCK:
+            _SESSIONS[session] = messages + [
+                {"role": "assistant", "content": final.content}
+            ]
         return AiReply(text=answer, session_id=session, meta=meta)
 
-    def _on_timeout(self) -> None:
-        self._timed_out = True
-        self._terminate()
+
+def make_backend(settings: Any) -> AiBackend | None:
+    """Backend for the current settings; ``None`` means offline mode."""
+    provider = str(getattr(settings, "ai_provider", "offline") or "offline")
+    if provider != "claude":
+        return None
+    return ClaudeBackend()
 
 
 class MockBackend(AiBackend):

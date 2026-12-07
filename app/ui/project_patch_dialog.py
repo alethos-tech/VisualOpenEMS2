@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ai.backend import OpenCodeBackend
+from app.ai.backend import AiBackend, make_backend
 from app.ai.generation import parse_patch_suggestion, project_patch_prompt
 from app.ai.preflight import PreflightReport, preflight
 from app.ai.project_patch import ProjectPatch, apply_project_patch
@@ -25,7 +25,7 @@ from app.ui.tab_help import show_tab_help
 
 
 class ProjectPatchDialog(QDialog):
-    """Ask OpenCode for a structured edit, then show diff and preflight."""
+    """Ask Claude for a structured edit, then show diff and preflight."""
 
     def __init__(
         self,
@@ -48,7 +48,7 @@ class ProjectPatchDialog(QDialog):
         self.resize(860, 720)
         root = QVBoxLayout(self)
         intro = QLabel(
-            "Describe a change. OpenCode returns a structured project patch "
+            "Describe a change. Claude returns a structured project patch "
             "(variables, ports, materials, mesh/solver fields or primitives). "
             "The patch is applied to a copy, preflighted and shown as a diff. "
             "Nothing changes until you press Apply."
@@ -103,12 +103,8 @@ class ProjectPatchDialog(QDialog):
         )
         root.addWidget(self.preview, 1)
 
-    def _backend(self) -> OpenCodeBackend | None:
-        if str(getattr(self.settings, "ai_provider", "opencode") or "offline") == "offline":
-            return None
-        return OpenCodeBackend(
-            str(getattr(self.settings, "ai_opencode_cmd", "opencode") or "opencode")
-        )
+    def _backend(self) -> AiBackend | None:
+        return make_backend(self.settings)
 
     def _invalidate_proposal(self, *_args) -> None:
         self.patch = None
@@ -154,7 +150,7 @@ class ProjectPatchDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Edit project",
-                "Offline mode is active. AI project edits need OpenCode; the "
+                "Offline mode is active. AI project edits need Claude; the "
                 "deterministic error assistant remains available.",
             )
             return
@@ -162,7 +158,8 @@ class ProjectPatchDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Edit project",
-                "OpenCode was not found. Set the executable in AI settings.",
+                "The Anthropic Python SDK is not installed. Run "
+                "'pip install anthropic'.",
             )
             return
         if self._worker is not None:
@@ -175,7 +172,7 @@ class ProjectPatchDialog(QDialog):
         self.preview.clear()
         self.btn_ask.setEnabled(False)
         self.btn_apply.setEnabled(False)
-        self.lbl_status.setText("Asking OpenCode for a structured project patch…")
+        self.lbl_status.setText("Asking Claude for a structured project patch…")
         prompt = project_patch_prompt(self.project, self.primitives, instruction)
         worker = AiWorker(
             backend,

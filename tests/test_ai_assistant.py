@@ -4,8 +4,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
-from app.ai.backend import OpenCodeBackend
+from app.ai.backend import (
+    DEFAULT_CLAUDE_MODEL,
+    ClaudeBackend,
+    forget_session,
+    make_backend,
+    resolve_model,
+)
+from app.settings import AppSettings
 from app.ai.context import build_prompt, build_run_context, redact_text
 from app.ai.diagnosis import diagnose_run
 from app.ai.fixes import FixChange, apply_fix
@@ -157,41 +165,130 @@ def test_prompt_contains_question_report_and_project():
     assert "Antworte auf Deutsch." in prompt
 
 
-def test_opencode_event_parser():
-    line = json.dumps(
-        {
-            "type": "text",
-            "sessionID": "ses_abc",
-            "part": {"type": "text", "text": "Hello"},
-        }
+class _FakeStream:
+    """Stands in for the SDK's MessageStream (no network)."""
+
+    def __init__(self, chunks, stop_reason="end_turn"):
+        self._chunks = list(chunks)
+        self.closed = False
+        self._final = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="".join(chunks))],
+            stop_reason=stop_reason,
+            stop_details=None,
+            model="claude-opus-5-5",
+            usage=SimpleNamespace(input_tokens=12, output_tokens=3),
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    @property
+    def text_stream(self):
+        yield from self._chunks
+
+    def get_final_message(self):
+        return self._final
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeMessages:
+    def __init__(self, chunks, stop_reason="end_turn"):
+        self.calls: list[dict] = []
+        self._chunks = chunks
+        self._stop_reason = stop_reason
+
+    def stream(self, **kwargs):
+        # copy the list: the backend appends to its own history later
+        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
+        return _FakeStream(self._chunks, self._stop_reason)
+
+
+class _FakeClient:
+    def __init__(self, chunks=("Hel", "lo"), stop_reason="end_turn"):
+        self.messages = _FakeMessages(chunks, stop_reason)
+        self.beta = SimpleNamespace(messages=_FakeMessages(chunks, stop_reason))
+
+
+def test_make_backend_is_offline_unless_claude_is_chosen():
+    assert make_backend(SimpleNamespace(ai_provider="offline")) is None
+    assert make_backend(SimpleNamespace(ai_provider="opencode")) is None
+    assert isinstance(make_backend(SimpleNamespace(ai_provider="claude")), ClaudeBackend)
+
+
+def test_resolve_model_defaults_to_claude():
+    assert resolve_model("") == DEFAULT_CLAUDE_MODEL
+    assert resolve_model("opencode-go/deepseek-v4.1-flash") == DEFAULT_CLAUDE_MODEL
+    assert resolve_model("claude-sonnet-5-5") == "claude-sonnet-5-5"
+
+
+def test_old_opencode_settings_load_as_offline(tmp_path: Path):
+    target = tmp_path / "app_settings.json"
+    target.write_text(
+        json.dumps(
+            {
+                "ai_provider": "opencode",
+                "ai_opencode_cmd": "opencode",
+                "ai_model": "opencode-go/deepseek-v4.1-flash",
+            }
+        ),
+        encoding="utf-8",
     )
-    event = OpenCodeBackend.parse_event_line(line)
-    assert event["type"] == "text"
-    assert event["part"]["text"] == "Hello"
-    assert event["sessionID"] == "ses_abc"
-    assert OpenCodeBackend.parse_event_line("not json")["type"] == "raw"
+    settings = AppSettings.load(target)
+    assert settings.ai_provider == "offline"
+    assert settings.ai_model == ""
+    assert not hasattr(settings, "ai_opencode_cmd")
 
 
-def test_backend_command_resolution_with_explicit_path(tmp_path: Path):
-    fake = tmp_path / "opencode.exe"
-    fake.write_text("", encoding="utf-8")
-    backend = OpenCodeBackend(str(fake))
-    assert backend.is_available()
-    assert backend.resolved_command() == str(fake)
+def test_claude_backend_streams_text_and_keeps_the_conversation():
+    client = _FakeClient()
+    backend = ClaudeBackend(client=client)
+    chunks: list[str] = []
+    reply = backend.run("First question", on_text=chunks.append)
+    assert reply.error == ""
+    assert reply.text == "Hello"
+    assert chunks == ["Hel", "lo"]
+    assert reply.session_id.startswith("claude-")
+    assert reply.meta["tokens"] == {"input": 12, "output": 3}
+
+    # Default model: beta endpoint with the server-side refusal fallback.
+    first = client.beta.messages.calls[0]
+    assert first["model"] == DEFAULT_CLAUDE_MODEL
+    assert first["fallbacks"] == "default"
+    assert "tools" not in first  # text only: Claude gets no tools
+    assert first["messages"] == [{"role": "user", "content": "First question"}]
+
+    backend.run("Follow-up", session_id=reply.session_id)
+    second = client.beta.messages.calls[1]["messages"]
+    assert [m["role"] for m in second] == ["user", "assistant", "user"]
+    assert second[-1]["content"] == "Follow-up"
+
+    forget_session(reply.session_id)
+    backend.run("Fresh", session_id=reply.session_id)
+    assert len(client.beta.messages.calls[2]["messages"]) == 1
 
 
-def test_backend_cmd_shim_resolves_to_real_npm_executable(tmp_path: Path):
-    shim = tmp_path / "opencode.cmd"
-    shim.write_text("@echo off\n", encoding="utf-8")
-    real = (
-        tmp_path
-        / "node_modules"
-        / "@opencode"
-        / "cli"
-        / "bin"
-        / "opencode.exe"
-    )
-    real.parent.mkdir(parents=True)
-    real.write_text("", encoding="utf-8")
-    backend = OpenCodeBackend(str(shim))
-    assert backend.resolved_command() == str(real)
+def test_claude_backend_without_fallback_support_uses_plain_endpoint():
+    client = _FakeClient()
+    reply = ClaudeBackend(client=client).run("Hi", model="claude-haiku-5-5")
+    assert reply.text == "Hello"
+    call = client.messages.calls[0]
+    assert call["model"] == "claude-haiku-5-5"
+    assert "fallbacks" not in call and "betas" not in call
+    assert client.beta.messages.calls == []
+
+
+def test_claude_backend_reports_refusal_as_error():
+    client = _FakeClient(chunks=(), stop_reason="refusal")
+    reply = ClaudeBackend(client=client).run("Hi")
+    assert "declined" in reply.error
+
+
+def test_claude_backend_stops_when_cancelled():
+    client = _FakeClient(chunks=("a", "b", "c"))
+    reply = ClaudeBackend(client=client).run("Hi", should_stop=lambda: True)
+    assert reply.error == "Request cancelled."

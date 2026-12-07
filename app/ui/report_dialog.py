@@ -75,7 +75,7 @@ class ReportDialog(QDialog):
             ai_btn = QPushButton("Explain with AI")
             ai_btn.setToolTip(
                 "Open the AI assistant with the deterministic diagnosis of this "
-                "run and optionally ask OpenCode to explain it"
+                "run and optionally ask Claude to explain it"
             )
             ai_btn.clicked.connect(self._ai_cb)
             row.addWidget(ai_btn)

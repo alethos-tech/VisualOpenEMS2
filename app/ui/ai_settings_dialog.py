@@ -23,7 +23,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ai.backend import OpenCodeBackend
+from app.ai.backend import (
+    DEFAULT_CLAUDE_MODEL,
+    anthropic_sdk_installed,
+    describe_error,
+    resolve_model,
+)
 from app.settings import AppSettings
 from app.ui.tab_help import show_tab_help
 
@@ -48,30 +53,25 @@ class AiSettingsDialog(QDialog):
         form = QFormLayout()
         self.cmb_provider = QComboBox()
         self.cmb_provider.addItem("Offline only (deterministic diagnosis)", "offline")
-        self.cmb_provider.addItem("OpenCode CLI (existing subscription)", "opencode")
+        self.cmb_provider.addItem("Claude (Anthropic API)", "claude")
         index = self.cmb_provider.findData(str(settings.ai_provider or "offline"))
         self.cmb_provider.setCurrentIndex(index if index >= 0 else 0)
         self.cmb_provider.setToolTip(
             "Offline mode still shows all deterministic findings and safe fixes, "
-            "but does not ask a language model.\n"
-            "OpenCode uses the locally installed CLI and its existing login."
+            "but does not ask a language model and sends nothing.\n"
+            "Claude sends the prompt shown in 'What the AI sees…' to the "
+            "Anthropic API. Claude gets no tools: it cannot read files or run "
+            "commands on this computer.\nSign in with 'ant auth login' or set "
+            "ANTHROPIC_API_KEY; no key is stored in these settings."
         )
         form.addRow("Provider", self.cmb_provider)
 
-        self.ed_cmd = QLineEdit(str(settings.ai_opencode_cmd or "opencode"))
-        self.ed_cmd.setPlaceholderText("opencode or full path to opencode.exe")
-        self.ed_cmd.setToolTip(
-            "Command used for 'opencode run'. It must be on PATH or given as a "
-            "full executable path."
-        )
-        form.addRow("OpenCode command", self.ed_cmd)
-
         self.ed_model = QLineEdit(str(settings.ai_model or ""))
         self.ed_model.setPlaceholderText(
-            "empty = OpenCode default, e.g. opencode-go/deepseek-v4.1-flash"
+            f"empty = {DEFAULT_CLAUDE_MODEL}, e.g. claude-sonnet-5-5"
         )
         self.ed_model.setToolTip(
-            "Optional provider/model ID. Leave empty to use the OpenCode default."
+            f"Optional Claude model ID. Leave empty to use {DEFAULT_CLAUDE_MODEL}."
         )
         form.addRow("Model (optional)", self.ed_model)
 
@@ -80,7 +80,7 @@ class AiSettingsDialog(QDialog):
         self.spn_timeout.setSuffix(" s")
         self.spn_timeout.setValue(max(30, int(settings.ai_timeout_s or 180)))
         self.spn_timeout.setToolTip(
-            "The CLI process is stopped when no answer arrives within this time."
+            "The request is stopped when no answer arrives within this time."
         )
         form.addRow("Timeout", self.spn_timeout)
 
@@ -171,8 +171,11 @@ class AiSettingsDialog(QDialog):
         root.addWidget(note)
 
         row = QHBoxLayout()
-        self.btn_test = QPushButton("Test OpenCode")
-        self.btn_test.setToolTip("Check whether the configured command is found")
+        self.btn_test = QPushButton("Test Claude")
+        self.btn_test.setToolTip(
+            "Check the Anthropic SDK, the sign-in and access to the model. "
+            "No project data is sent."
+        )
         self.btn_test.clicked.connect(self._test)
         row.addWidget(self.btn_test)
         self.btn_test_knowledge = QPushButton("Check sources")
@@ -278,26 +281,39 @@ class AiSettingsDialog(QDialog):
                 "diagnosis and safe fixes without sending data.",
             )
             return
-        backend = OpenCodeBackend(self.ed_cmd.text())
-        if backend.is_available():
-            QMessageBox.information(
-                self,
-                "AI assistant",
-                f"OpenCode command found:\n{backend.resolved_command()}",
-            )
-        else:
+        if not anthropic_sdk_installed():
             QMessageBox.warning(
                 self,
                 "AI assistant",
-                f"Command not found:\n{self.ed_cmd.text()}\n\n"
-                "Install OpenCode or enter the full executable path.",
+                "The Anthropic Python SDK is not installed.\n\n"
+                "Run 'pip install anthropic' in the VisualopenEMS Python "
+                "environment.",
             )
+            return
+        model = resolve_model(self.ed_model.text())
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            import anthropic
+
+            # Only reads the model's metadata: no prompt or project data.
+            client = anthropic.Anthropic(timeout=20.0, max_retries=0)
+            info = client.models.retrieve(model)
+        except Exception as exc:  # noqa: BLE001 - show a readable reason
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "AI assistant", describe_error(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(
+            self,
+            "AI assistant",
+            "Claude is reachable and the sign-in works.\n"
+            f"Model: {getattr(info, 'display_name', '') or model} ({model})",
+        )
 
     def _save(self) -> None:
         self.settings.ai_provider = str(
             self.cmb_provider.currentData() or "offline"
         )
-        self.settings.ai_opencode_cmd = self.ed_cmd.text().strip() or "opencode"
         self.settings.ai_model = self.ed_model.text().strip()
         self.settings.ai_timeout_s = int(self.spn_timeout.value())
         self.settings.ai_answer_language = str(

@@ -156,6 +156,9 @@ hiddenimports += collect_submodules("gerbonara")
 # MP4 export uses the system FFmpeg: keep the imageio-ffmpeg Python module but
 # not its packaged binary (see DROP and app.paths.find_system_ffmpeg).
 hiddenimports += collect_submodules("imageio_ffmpeg")
+# Optional AI assistant: the backend imports the Anthropic SDK lazily, so
+# collect it explicitly (an empty list when it is not installed).
+hiddenimports += collect_submodules("anthropic")
 
 a = Analysis(
     [r"{ROOT / 'main.py'}"],

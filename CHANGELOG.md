@@ -27,6 +27,16 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Changed
 
+- **AI assistant: Claude replaces OpenCode.** Explanations, template
+  suggestions and project patches now go to Claude through the official
+  Anthropic Python SDK (`pip install anthropic`; sign in with `ant auth login`
+  or `ANTHROPIC_API_KEY`). Claude gets no tools, so it only returns text and
+  cannot read files or run commands on the computer. The default model is
+  `claude-opus-5-5`; conversation history stays in memory only. **Offline is
+  now the default provider**, and existing `opencode` settings load as offline,
+  so no data is sent until Claude is chosen in **AI → AI settings…**. The
+  OpenCode CLI backend and the `ai_opencode_cmd` setting are removed;
+  **Test Claude** checks the sign-in without sending project data.
 - **Mesh Viewer: Fill removed.** The Fill/1:1 toggle is gone; slices,
   projections and the cell-size view always keep equal x/y scaling, so mesh
   cells stay square and the geometry is not distorted. **Fit** still resets

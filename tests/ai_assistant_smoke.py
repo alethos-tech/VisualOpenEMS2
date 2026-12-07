@@ -153,7 +153,7 @@ def main() -> int:
 
         from app.ai.backend import MockBackend
 
-        win.settings.ai_provider = "opencode"
+        win.settings.ai_provider = "claude"
         win._ai_backend = lambda: MockBackend("MOCK_ASSISTANT_ANSWER")
         win._on_ai_explain_last_run()
         deadline = time.time() + 8.0
