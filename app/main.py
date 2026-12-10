@@ -58,6 +58,11 @@ def main() -> int:
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("VisualopenEMS")
+    # Mixed-DPI desktops: keep combo lists and menus on the screen they open on
+    # (otherwise they can be drawn with the other screen's scale, oversized).
+    from app.ui.popup_screen_guard import install_popup_screen_guard
+
+    _popup_guard = install_popup_screen_guard(app)  # noqa: F841 - kept alive by app
     # window/taskbar icon (same asset PyInstaller embeds as the EXE icon).
     # Linux desktop themes handle PNG better than Windows .ico files.
     assets = app_root() / "assets"

@@ -1009,6 +1009,14 @@ class MeshGeometryViewer(QWidget):
                 from app.meshing.repair import apply_mesh_repairs
 
                 apply_mesh_repairs(self._csx, mesh, None)
+                # ... and so do the symmetry planes (cut after the repairs)
+                from app.meshing.symmetry import cut_grid
+
+                cut_grid(
+                    self._csx,
+                    getattr(self._project, "boundary", None),
+                    log=lambda _m: None,
+                )
             except Exception as e:  # noqa: BLE001
                 print(f"mesh editor incremental apply failed: {e}")
         self._refresh_editor()
@@ -2726,6 +2734,120 @@ class MeshGeometryViewer(QWidget):
         self.set_critical_enabled(True)
         self._critical_repair(worst)
         return worst.label
+
+    def open_repairable_cells(self) -> list:
+        """Every open mark a repair may touch (not accepted, not authored-only)."""
+        return [
+            c
+            for c in self._critical
+            if not getattr(c, "accepted", False)
+            and bool(getattr(c, "repairable", True))
+        ]
+
+    def repair_all_open_cells(self) -> int | None:
+        """Plan, preview and apply one grouped repair of every open region.
+
+        Regions of one axis that lie within each other's grading room are
+        merged and repaired together; the preview shows the whole-mesh effect
+        of all of them. Each repaired region is stored as its own
+        ``MeshSpec.mesh_repairs`` rule, in order, so a rebuild and the solver
+        script replay the same grid. Returns the number of regions repaired,
+        0 when the dialog was cancelled or nothing changed, and ``None`` when
+        there is no open, repairable mark.
+        """
+        from PySide6.QtWidgets import QDialog
+
+        from app.meshing.repair import apply_repairs, plan_group_repair, preview
+        from app.ui.repair_dialog import RepairDialog
+
+        cells = self.open_repairable_cells()
+        if not cells:
+            return None
+        mesh = self._mesh_spec()
+        if mesh is None or self._csx is None:
+            return None
+        self.set_critical_enabled(True)
+        unit_m = float(mesh.unit_to_meters())
+        unit = str(getattr(mesh, "drawing_unit", "mm") or "mm")
+        ratio = float(mesh.effective_max_grading_ratio())
+        grid = {ax: self._axis_grid_lines(ax) for ax in "xyz"}
+        protected = {ax: self._protected_lines(ax) for ax in "xyz"}
+        regions = [
+            ("xyz"[c.axis], float(c.lo[c.axis]), float(c.hi[c.axis])) for c in cells
+        ]
+
+        def plan(floor):
+            return plan_group_repair(
+                regions, grid, floor=floor, ratio=ratio, protected=protected, expand=1
+            )
+
+        def make(floor):
+            group = plan(floor)
+            if not group.changed:
+                return (
+                    "No cell below the floor in any open region - nothing to merge.\n\n"
+                    "Raise the minimum cell to coarsen the regions, or accept the "
+                    "regions the geometry needs.",
+                    False,
+                )
+            head = [
+                f"{len(group.repairs)} region(s) repaired in one step "
+                f"({len(cells)} open mark(s); marks within each other's grading "
+                "room are merged).",
+            ]
+            if group.unchanged:
+                head.append(
+                    f"{len(group.unchanged)} region(s) left as they are (already "
+                    "at or above the floor)."
+                )
+            pv = preview(group.repairs, grid, unit_m)
+            return "\n".join(head) + "\n\n" + pv.text(), True
+
+        smallest = min(float(c.cell_size) for c in cells)
+        span = max((g[-1] - g[0]) for g in grid.values() if len(g) > 1)
+        dlg = RepairDialog(
+            self,
+            title="Repair all open regions (grouped)",
+            floor=0.0,
+            floor_min=0.0,
+            floor_max=max(span, smallest * 8.0),
+            unit=unit,
+            preview_fn=make,
+            auto_text="auto (per region)",
+            note=(
+                f"{len(cells)} open, repairable mark(s) on "
+                + ", ".join(sorted({r[0] for r in regions}))
+                + ". 'auto' keeps each region's own rule (a dip merges into its "
+                "finer neighbour, a plateau coarsens to the cells around it); a "
+                "value applies the same minimum cell to every region.\n"
+                "Authored lines (geometry, ports, dumps, NF2FF, manual) are "
+                "protected and stay in the grid."
+            ),
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return 0
+        group = plan(dlg.floor_value())
+        if not group.changed:
+            return 0
+        apply_repairs(self._csx, group.repairs)
+        rules = [dict(r) for r in (getattr(mesh, "mesh_repairs", None) or [])]
+        rules.extend(group.rules)
+        mesh.mesh_repairs = rules
+        self._critical = [
+            c
+            for c in self._critical
+            if not any(
+                self._mark_inside(c, rep.axis, rep.lo, rep.hi) for rep in group.repairs
+            )
+        ]
+        self.critical_cells_changed.emit()
+        self._refresh_editor()
+        try:
+            self._redraw()
+        except Exception:  # noqa: BLE001
+            pass
+        self.mesh_edited.emit()
+        return len(group.repairs)
 
     def _critical_marks(self) -> list:
         """Marks to draw (empty while off; filtered by runtime penalty)."""

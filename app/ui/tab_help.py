@@ -390,6 +390,18 @@ Tab Simulation-Parameter
       “All sides equal” + “Apply to all six” sets every face in one action;
       individual faces can still be changed afterwards.
     • Air margin around geometry + min cell size.
+    • Symmetry planes (CST-style): per axis None / PEC / PMC at a coordinate
+      (default 0). Only the side at coordinate >= the plane is simulated and
+      its min face becomes the wall; two planes keep a quarter of the cells.
+      PEC (electric wall) where E is normal to the plane, PMC (magnetic wall)
+      where E lies in it — for a guide whose mode has E along y: x = 0 PMC,
+      y = 0 PEC. The build compares the geometry with its mirror image and
+      warns when it is not symmetric, when a port lies in the removed half or
+      when a lumped port is cut. A waveguide port checks the wall against its
+      solved mode and stops the run if it is wrong (the wrong wall cuts the
+      mode off: S11 near 0 dB). S-parameters need no correction; use the
+      mode-solver waveguide port (verified). NF2FF mirrors the cut face and
+      scales the port power to the full structure. Not in cylindrical mode.
     • Apply Patch Params — feeds / patch size for the patch antenna example.
 
   Antenna simulation (group below Boundary conditions)
@@ -637,6 +649,11 @@ Where to find it
   • Mesh Viewer, right-click a mark → Critical cells (N open)
   • Mesh menu → Critical cells (N open) — the same actions; without a cursor
     the target is the worst open finding
+  • Mesh menu → Critical cells → "Repair all open regions (grouped)…" —
+    one preview and one apply for every open, repairable finding. Marks of
+    one axis that share grading room are merged into one region; floor
+    "auto (per region)" keeps each region's own rule, a value applies the
+    same minimum cell to all. Each region is stored as its own rule.
   • Mesh menu / Mesh Parameters → "Enforce min cell size (repair)"
 
 What a mark tells you

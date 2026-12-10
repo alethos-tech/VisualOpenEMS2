@@ -98,6 +98,43 @@ def easy_mesh_setup(mesh: MeshSpec, boundary: BoundarySpec, targets: MeshTargets
     return setup
 
 
+def _apply_symmetry(CSX, boundary: BoundarySpec, ports, setup: dict) -> None:
+    """Check and apply the symmetry planes (see app.meshing.symmetry)."""
+    from app.meshing import symmetry as sym
+
+    if not sym.planes(boundary):
+        return
+    print(f"  symmetry planes: {sym.describe(boundary)}")
+    try:
+        import numpy as _np
+
+        from app.simulation.wg_modes import csx_lookup
+
+        _g = CSX.GetGrid()
+        _lines = {ax: _np.asarray(_g.GetLines(i), dtype=float) for i, ax in enumerate("xyz")}
+        check = sym.check_geometry(csx_lookup(CSX), _lines, boundary)
+        for ax, n in check.sampled.items():
+            print(
+                f"  symmetry check {ax}: {check.mismatched.get(ax, 0)}/{n} sample "
+                "points differ from their mirror image"
+            )
+        warnings_ = list(check.warnings)
+    except Exception as e:  # noqa: BLE001 - the check must not block a build
+        print(f"  symmetry geometry check skipped: {e}")
+        warnings_ = []
+    warnings_ += sym.check_ports(ports or [], boundary)
+    for w in warnings_:
+        print(f"  WARNING symmetry: {w}")
+    # a plane outside the domain raises: better a clear error than a wall
+    # boundary on an uncut domain
+    report = sym.cut_grid(CSX, boundary)
+    setup["symmetry"] = {
+        "planes": report,
+        "fraction": sym.power_fraction(boundary),
+        "warnings": warnings_,
+    }
+
+
 def generate_mesh(
     CSX,
     mesh: MeshSpec,
@@ -129,6 +166,7 @@ def generate_mesh(
         # the authored grid verbatim.
         _apply_manual_only_grid(CSX, mesh)
         setup["manual_only"] = True
+        _apply_symmetry(CSX, boundary, ports, setup)
         return setup
 
     if getattr(mesh, "coord_system", "cartesian") == "cylindrical":
@@ -142,6 +180,13 @@ def generate_mesh(
             print(
                 "  min-cell enforcement: not available for the cylindrical "
                 "mesher (skipped; the polar grid is built from r/alpha/z)"
+            )
+        from app.meshing.symmetry import planes as _sym_planes
+
+        if _sym_planes(boundary):
+            print(
+                "  WARNING symmetry: not available for the cylindrical mesher "
+                "(ignored; the full structure is simulated)"
             )
         polar_report = generate_polar_mesh(
             CSX,
@@ -299,6 +344,36 @@ def generate_mesh(
         ]
     except Exception as e:  # noqa: BLE001 — never fail a run on a repair
         print(f"  mesh repair skipped: {e}")
+    # Symmetry planes: check the geometry and ports against their mirror image
+    # on the full grid, then cut the domain at the planes. After the repairs
+    # (they work on the full grid, as the preview shows it) and before the
+    # face-plane check (which must see the grid openEMS will use).
+    _apply_symmetry(CSX, boundary, ports, setup)
+    # A grid line exactly on a flat face of a solid with an opening (a guide
+    # through a plate): CSXCAD may classify the opening on that plane as metal,
+    # an invisible PEC sheet across the guide. Detected by sampling; the line is
+    # moved 1e-3 of a cell off the face (see app.meshing.face_plane_sheets).
+    # Runs in the preview and in the solver script alike.
+    try:
+        from app.meshing.face_plane_sheets import fix_face_plane_sheets
+
+        _sheets = fix_face_plane_sheets(
+            CSX, unit=str(getattr(mesh, "drawing_unit", "mm") or "mm")
+        )
+        setup["face_plane_sheets"] = [
+            {
+                "axis": "xyz"[s.axis],
+                "value": s.value,
+                "solids": list(s.names),
+                "phantom_points": s.phantom,
+                "sampled_points": s.sampled,
+                "action": s.action,
+                "new_value": s.new_value,
+            }
+            for s in _sheets.sheets
+        ]
+    except Exception as e:  # noqa: BLE001 — never fail a run on the check
+        print(f"  face-plane sheet check skipped: {e}")
     # Manual edits may have removed a line a port needs — the run would abort in
     # the validator, so re-assert the port coordinates one last time.
     _align_ports()

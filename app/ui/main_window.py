@@ -1471,12 +1471,24 @@ class MainWindow(QMainWindow):
                 "sent. Choose Claude in AI settings to ask a language model."
             )
             return
+        from app.ai.credentials import credential_source
+
         available = backend.is_available()
         model = resolve_model(str(getattr(self.settings, "ai_model", "") or ""))
+        signed_in = bool(credential_source())
         panel.set_backend_status(
-            "Claude" + ("" if available else " · SDK missing"), available
+            "Claude"
+            + ("" if available else " · SDK missing")
+            + ("" if signed_in or not available else " · no key"),
+            available and signed_in,
         )
-        if available:
+        if available and not signed_in:
+            panel.set_status(
+                "Claude is selected but no credentials were found. Open AI "
+                "settings, paste your API key and click Save key (or run "
+                "'ant auth login')."
+            )
+        elif available:
             panel.set_status(
                 f"Claude · model {model}. Click Explain last run or send a "
                 "question; the prompt is shown first in 'What the AI sees…'."
@@ -1630,6 +1642,14 @@ class MainWindow(QMainWindow):
             "Preset: WR62 Waveguide (10 GHz)\u2026",
             btn=self.btn_wr62,
             tip="Straight WR62 guide, 100 mm, TE10 at 10 GHz, E/H/J dumps",
+        )
+        add_action(
+            pmenu,
+            "Preset: WR62 Waveguide, CST-style Mode-Solver Ports\u2026",
+            slot=self._on_load_wr62_mode_ports,
+            tip="The WR62 guide with waveguide ports whose faces cover the whole "
+            "guide end; a 2-D mode solver finds the opening and feeds TE10 "
+            "(openEMS 0.37)",
         )
         pmenu.addSeparator()
         self.act_template_new = add_action(
@@ -1825,6 +1845,17 @@ class MainWindow(QMainWindow):
             "finding with the largest runtime penalty (needs a built mesh). "
             "The rule is stored in the project, so the preview and the solver "
             "script build the same grid.",
+        )
+        self.act_critical_repair_all = add_action(
+            self.menu_critical,
+            "Repair all open regions (grouped)\u2026",
+            slot=self._on_repair_all_critical_cells,
+            tip="Plan one repair of every open, repairable finding at once: "
+            "regions of an axis that share grading room are merged, the preview "
+            "shows the whole-mesh timestep and runtime, and each region is "
+            "stored as a rule so a rebuild and the solver script match. Floor "
+            "'auto' keeps each region's own rule; a value applies one minimum "
+            "cell to all.",
         )
         self.act_critical_remove = add_action(
             self.menu_critical,
@@ -2490,6 +2521,12 @@ class MainWindow(QMainWindow):
             state = self.mesh_viewer.critical_action_state(cell)
         except Exception:  # noqa: BLE001
             state = {}
+        act_all = getattr(self, "act_critical_repair_all", None)
+        if act_all is not None:
+            try:
+                act_all.setEnabled(bool(self.mesh_viewer.open_repairable_cells()))
+            except Exception:  # noqa: BLE001
+                act_all.setEnabled(False)
         for name, key in (
             ("act_critical_repair", "repair"),
             ("act_critical_remove", "remove"),
@@ -2526,6 +2563,23 @@ class MainWindow(QMainWindow):
             )
         else:
             self._log(f"Critical cells: repair preview for {label}")
+
+    def _on_repair_all_critical_cells(self) -> None:
+        """Mesh menu: one grouped repair of every open critical region."""
+        self._show_mesh_viewer()
+        if not self.mesh_viewer.critical_count():
+            self._log("Critical cells: no marks yet - build the mesh first")
+            return
+        done = self.mesh_viewer.repair_all_open_cells()
+        if done is None:
+            self._log(
+                "Critical cells: nothing repairable - every open region is "
+                "bounded by authored coordinates (accept it instead)"
+            )
+        elif done:
+            self._log(f"Critical cells: grouped repair applied to {done} region(s)")
+        else:
+            self._log("Critical cells: grouped repair cancelled - grid unchanged")
 
     def _worst_open_critical(self):
         """The worst open finding (the Mesh menu has no cursor to aim with)."""
@@ -8017,13 +8071,24 @@ class MainWindow(QMainWindow):
 
     def _on_load_wr62(self) -> None:
         """Load the straight WR62 waveguide preset (E/H/J field dumps)."""
+        self._load_wr62_preset("rect_waveguide")
+
+    def _on_load_wr62_mode_ports(self) -> None:
+        """Load the WR62 preset with CST-style 2-D mode-solver ports."""
+        self._load_wr62_preset("waveguide")
+
+    def _load_wr62_preset(self, port_type: str) -> None:
         from app.csxcad_builder.primitives import wr62_waveguide_primitives
 
+        mode_ports = port_type == "waveguide"
         self._current_file_path = None
-        work = self.settings.work_path() / "wr62_waveguide"
+        folder = "wr62_waveguide_modeports" if mode_ports else "wr62_waveguide"
+        work = self.settings.work_path() / folder
         work.mkdir(parents=True, exist_ok=True)
 
-        project, prims = wr62_waveguide_primitives(f0=10.0e9, length=100.0, excite="in")
+        project, prims = wr62_waveguide_primitives(
+            f0=10.0e9, length=100.0, excite="in", port_type=port_type
+        )
         self.project = project
         self.primitives = prims
         self.project.primitives = list(prims)
@@ -8035,7 +8100,7 @@ class MainWindow(QMainWindow):
         self._refresh_ports()
         self._refresh_materials()
 
-        saved = project.save(work / "wr62_waveguide.fcsim.json")
+        saved = project.save(work / f"{folder}.fcsim.json")
         try:
             self.vtk_viewer.set_work_dir(work)
             self.vtk_viewer.set_geometry(prims, unit_m=1e-3)
@@ -8052,6 +8117,14 @@ class MainWindow(QMainWindow):
             "Run All Ports (Ctrl+Shift+R) completes the 2x2 S-matrix.",
             f"Project: {saved}",
         ]
+        if mode_ports:
+            lines[4] = (
+                "Two CST-style waveguide ports (2-D mode solver): each port face "
+                "covers the whole guide end, walls included; the solver finds the "
+                "opening and its modes. Build Mesh shows the port modes "
+                f"({work / 'port_modes'}); a run feeds TE10 from mode files "
+                "(openEMS 0.37). Run All Ports completes the 2x2 S-matrix."
+            )
         self.geom_info.setPlainText("\n".join(lines))
         self._update_window_title()
         self._log("WR62 waveguide preset loaded")
@@ -12898,7 +12971,9 @@ class MainWindow(QMainWindow):
         grp = QGroupBox("Port defaults")
         pform = QFL(grp)
         cmb_ptype = QComboBox()
-        cmb_ptype.addItems(["lumped", "msl", "rect_waveguide", "circ_waveguide"])
+        cmb_ptype.addItems(
+            ["lumped", "msl", "rect_waveguide", "circ_waveguide", "waveguide"]
+        )
         cmb_ptype.setCurrentText(
             str(getattr(self.settings, "default_port_type", "lumped") or "lumped")
         )

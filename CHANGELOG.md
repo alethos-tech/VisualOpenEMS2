@@ -15,6 +15,68 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Added
 
+- **Symmetry planes** in Simulation parameters (CST-style): per axis None,
+  PEC (electric wall) or PMC (magnetic wall) at a chosen coordinate. The mesh
+  build cuts the domain at the plane (the plane becomes the first grid line and
+  the min face takes the wall), checks the geometry against its mirror image
+  and the ports against the cut, and the NF2FF box mirrors the cut face with
+  the port power scaled to the full structure. Verified on a straight dog-bone
+  guide, quarter model (PMC x = 0, PEC y = 0) against the full model: S21
+  0.00 dB in both, S11 within the -30 dB mesh floor, 3.8x fewer cells
+  (`app/meshing/symmetry.py`). Each mode-solver waveguide port checks the
+  wall against its solved mode (E normal to the plane: PEC, E in the plane:
+  PMC) and the run stops before the FDTD solve when it does not fit: PEC on
+  x = 0 of the dog-bone guide had cut the mode off (S11 +0.5 dB, S21 -28 dB).
+- **Small-cell warning** after the mesh repairs: a cell below the requested
+  minimum that the repair may not widen (one of its lines is a manual line or
+  an authored coordinate) is now named in the build log with the lines that
+  hold it and the resulting CFL time step. A manual line 2.6 um from another one
+  had made a gap-study run ten times slower without any message
+  (`held_small_cells` in `app/meshing/repair.py`).
+- **Popup screen guard** on mixed-DPI desktops: combo lists and menus could
+  open with the other screen's scale (items 2.5x too large and clipped). Each
+  popup is now moved to the screen it opens on before it is drawn
+  (`app/ui/popup_screen_guard.py`, installed in `app/main.py` only when the
+  screens differ in scale).
+- **Face-plane sheet check** in every mesh build (preview and solver script):
+  a grid line exactly on a flat face of an STL solid with an opening could make
+  CSXCAD classify the opening on that plane as metal - an invisible PEC sheet
+  across a waveguide (measured: S21 -9 dB instead of 0 dB on a dog-bone plate
+  stack). The build samples each face plane through CSXCAD, moves an affected
+  line 1e-3 of a cell off the face (removes it only if that fails) and logs a
+  WARNING (`app/meshing/face_plane_sheets.py`).
+- **easyMesh PML cells** now take the user's max cell size: they used to take
+  the coarse preset air cell, which after the max-cell split added about 2 mm
+  of unrequested air on every PML side (patch in the bundled
+  `easyMesh/meshProcessing.py`). easyMesh's `metal_edge` no longer crashes with
+  `IndexError` on STEP/STL polyhedra (patch in `easyMesh/geometryUtils.py`).
+
+- **Grouped mesh repair** (Mesh → Critical cells → "Repair all open regions
+  (grouped)…"): plans one repair of every open, repairable critical cell,
+  merges the marks of an axis that share grading room, previews the
+  whole-mesh timestep and runtime, and stores one replayable rule per region.
+  Floor "auto (per region)" keeps each region's local rule. Stored rules with
+  `expand: 0` now replay as written instead of being widened to 1.
+
+- **CST-style waveguide port with a 2-D mode solver** (port type
+  `waveguide`, openEMS 0.37):
+  - **The face**: draw the port face over the end of any guide. It may be
+    larger than the opening; metal in the face is excluded.
+  - **The solve**: a finite-volume eigen-solver finds the TE and TM modes of
+    the opening and orders them by cut-off. openEMS feeds the selected mode
+    from HDF5 mode files.
+  - **The check**: *Build Mesh* and every run write `port_modes/<port>_modes.png`
+    and `.json`, a mode overview like CST's. The log warns about a mode below
+    cut-off and about further propagating modes.
+  - **Accuracy**: S-parameters use the exact TE/TM wave impedance (including a
+    dielectric fill), and are power-normalised between ports of different
+    cross-section.
+  - **Dialog**: new **Mode number** and **Mode solver cell** fields.
+  - **New preset**: *WR62 Waveguide, CST-style Mode-Solver Ports*.
+  - **Docs**: `docs/WAVEGUIDE_MODE_PORT_EN.md`.
+  - **Tests**: closed-form cut-off tests in `tests/test_wg_modes.py`, and an
+    FDTD comparison against the analytic rectangular port on x, y and z in
+    `tests/waveguide_mode_port_smoke.py`.
 - **Log category filters.** The simulator-log toolbar now has **Errors**,
   **Warnings**, **Status** and **Simulation** check boxes, so routine openEMS
   output (timestep progress, operator/mesh setup dumps) can be hidden while

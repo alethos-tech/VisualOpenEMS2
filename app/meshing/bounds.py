@@ -179,10 +179,11 @@ def domain_box_units(project: Any, primitives: list[dict]) -> tuple[list[float],
         air = [0.0] * 6
     if len(air) != 6:
         air = [0.0] * 6
-    return (
-        [lo[i] - air[2 * i] for i in range(3)],
-        [hi[i] + air[2 * i + 1] for i in range(3)],
-    )
+    box_lo = [lo[i] - air[2 * i] for i in range(3)]
+    box_hi = [hi[i] + air[2 * i + 1] for i in range(3)]
+    from app.meshing.symmetry import clip_box
+
+    return clip_box(box_lo, box_hi, getattr(project, "boundary", None))
 
 
 def nf2ff_box_clearance_units(

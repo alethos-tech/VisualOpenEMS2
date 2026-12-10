@@ -72,7 +72,8 @@ def main() -> int:
         viewer.set_critical_cells([mark])
         menu = QMenu()  # keep alive: the actions belong to the menu
         acts = {v: k for k, v in viewer._critical_menu(menu, event).items()}
-        assert set(acts) == {"repair", "remove", "snap", "accept", "explain"}, acts
+        # the menu also carries the penalty threshold and the source entries
+        assert {"repair", "remove", "snap", "accept", "explain"} <= set(acts), acts
         assert acts["repair"].isEnabled(), "an artifact cell must be repairable"
         assert acts["accept"].isEnabled()
         assert not acts["snap"].isEnabled(), "a real 10 um cell is not a duplicate"
@@ -130,6 +131,38 @@ def main() -> int:
         assert float(cells_after.min()) >= 0.03 * 0.999, cells_after
         assert mark2 not in viewer._critical
         print("  repair stores MeshSpec.mesh_repairs + re-spaces the grid: OK")
+
+        # --- grouped repair: every open region in one step -------------------
+        grid.SetLines("z", [0.0, 0.5, 0.53, 0.54, 1.0, 1.5, 1.53, 1.54, 2.0, 2.5])
+        viewer._apply_editor_change()
+        dip_a = CriticalCell(
+            "timestep_cell", 2, (0.0, 0.0, 0.53), (1.0, 1.0, 0.54),
+            min_cell=0.01, cause="artifact", penalty=46.0,
+        )
+        dip_b = CriticalCell(
+            "timestep_cell", 2, (0.0, 0.0, 1.53), (1.0, 1.0, 1.54),
+            min_cell=0.01, cause="artifact", penalty=46.0,
+        )
+        viewer.set_critical_cells([dip_a, dip_b])
+        assert len(viewer.open_repairable_cells()) == 2
+        rules_before = len(getattr(project.mesh, "mesh_repairs", None) or [])
+        with patch.object(RepairDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            done = viewer.repair_all_open_cells()
+        assert done == 2, done
+        rules = list(getattr(project.mesh, "mesh_repairs", None) or [])
+        assert len(rules) == rules_before + 2, rules
+        assert all(r["expand"] == 0 for r in rules[-2:]), rules[-2:]
+        z_after = sorted(float(v) for v in CSX.GetGrid().GetLines(2))
+        cells_after = np.diff(np.asarray(z_after, float))
+        assert float(cells_after.min()) >= 0.03 * 0.999, cells_after
+        assert dip_a not in viewer._critical and dip_b not in viewer._critical
+        assert viewer.repair_all_open_cells() is None  # nothing left to repair
+        auto = RepairDialog(
+            parent=None, floor=0.0, floor_min=0.0, floor_max=1.0,
+            preview_fn=lambda _f: ("preview", True), auto_text="auto (per region)",
+        )
+        assert auto.floor_value() is None, auto.floor_value()
+        print("  grouped repair: both regions merged, two rules stored: OK")
 
         # --- the preview dialog offers the detailed help ---------------------
         from PySide6.QtWidgets import QDialogButtonBox

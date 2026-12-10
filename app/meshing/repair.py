@@ -520,6 +520,136 @@ def preview(
 
 
 # --------------------------------------------------------------------------- #
+# grouped repair: every open region in one pass
+# --------------------------------------------------------------------------- #
+@dataclass
+class GroupRepair:
+    """The plan for repairing many regions at once.
+
+    ``repairs`` are applied in order; on one axis each starts from the grid the
+    previous one left, so the last repair of an axis holds that axis' final
+    lines (which is what :func:`preview` and :func:`apply_repairs` expect).
+    ``rules`` are the matching ``MeshSpec.mesh_repairs`` entries, in the same
+    order, so a rebuild replays exactly this sequence.
+    """
+
+    repairs: list[AxisRepair] = field(default_factory=list)
+    rules: list[dict[str, Any]] = field(default_factory=list)
+    #: regions that were planned but left the grid unchanged
+    unchanged: list[tuple[str, float, float]] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return any(r.changed for r in self.repairs)
+
+
+def group_regions(
+    regions: Iterable[tuple[float, float]],
+    lines: Iterable[float] | None = None,
+    expand: int = 1,
+) -> list[tuple[float, float]]:
+    """Merge the regions of one axis whose repair intervals would overlap.
+
+    A repair re-spaces ``expand`` cells on each side of a region. Two regions
+    closer than that share cells, and repairing them one after the other would
+    let the second undo the grading of the first, so they become one region.
+    Without ``lines`` only regions that overlap in coordinates are merged.
+    """
+    spans = sorted((min(float(a), float(b)), max(float(a), float(b))) for a, b in regions)
+    if not spans:
+        return []
+    arr = _as_array(lines) if lines is not None else None
+    pad = max(0, int(expand))
+
+    def _reach(lo: float, hi: float) -> tuple[float, float]:
+        if arr is None or arr.size < 2:
+            return lo, hi
+        i0 = _nearest_index(arr, lo)
+        i1 = _nearest_index(arr, hi)
+        if i0 is None or i1 is None:
+            return lo, hi
+        return (
+            float(arr[max(0, i0 - pad)]),
+            float(arr[min(arr.size - 1, i1 + pad)]),
+        )
+
+    merged: list[list[float]] = [list(spans[0])]
+    reach_hi = _reach(*spans[0])[1]
+    for lo, hi in spans[1:]:
+        r_lo, r_hi = _reach(lo, hi)
+        if r_lo <= reach_hi + FLOOR_TOL:
+            merged[-1][1] = max(merged[-1][1], hi)
+            reach_hi = max(reach_hi, r_hi)
+        else:
+            merged.append([lo, hi])
+            reach_hi = r_hi
+    return [(a, b) for a, b in merged]
+
+
+def plan_group_repair(
+    regions: Iterable[tuple[str, float, float]],
+    lines: Mapping[str, Iterable[float]],
+    *,
+    floor: float | None = None,
+    ratio: float = 2.0,
+    max_cell: float = 0.0,
+    protected: Mapping[str, Iterable[float]] | None = None,
+    expand: int = 1,
+) -> GroupRepair:
+    """Plan the repair of many ``(axis, lo, hi)`` regions as one change.
+
+    Regions are grouped per axis (:func:`group_regions`) and repaired in
+    ascending order, each on the grid the previous one left. ``floor=None``
+    keeps the local rule of :func:`repair_axis` for every region (a dip merges
+    into its finer neighbour, a plateau coarsens to the cell around it); a
+    number applies the same minimum cell everywhere.
+    """
+    by_axis: dict[str, list[tuple[float, float]]] = {}
+    for axis, lo, hi in regions:
+        if axis in _AXES:
+            by_axis.setdefault(axis, []).append((float(lo), float(hi)))
+    plan = GroupRepair()
+    for axis in _AXES:
+        spans = by_axis.get(axis)
+        if not spans:
+            continue
+        current = _as_array(lines.get(axis))
+        if current.size < 3:
+            continue
+        prot = list((protected or {}).get(axis, ()) or ())
+        for lo, hi in group_regions(spans, current, expand):
+            rep = repair_axis(
+                current,
+                axis,
+                lo,
+                hi,
+                floor=floor,
+                ratio=ratio,
+                max_cell=max_cell,
+                protected=prot,
+                expand=expand,
+            )
+            if rep is None or not rep.changed:
+                plan.unchanged.append((axis, lo, hi))
+                continue
+            plan.repairs.append(rep)
+            plan.rules.append(
+                {
+                    "axis": axis,
+                    "lo": float(rep.lo),
+                    "hi": float(rep.hi),
+                    "floor": float(rep.floor),
+                    # rep.lo/rep.hi already include the grading room, so the
+                    # replay must not widen them again: expand 0 rebuilds
+                    # exactly the grid this plan previewed.
+                    "expand": 0,
+                }
+            )
+            current = np.asarray(rep.after, dtype=float)
+    return plan
+
+
+# --------------------------------------------------------------------------- #
 # apply to a built CSX grid
 # --------------------------------------------------------------------------- #
 def apply_repairs(csx, repairs: Sequence[AxisRepair]) -> None:
@@ -604,7 +734,7 @@ def apply_mesh_repairs(
                 ratio=ratio,
                 max_cell=max_cell,
                 protected=prot[axis],
-                expand=int(spec.get("expand", 1) or 1),
+                expand=int(spec.get("expand", 1) if spec.get("expand") is not None else 1),
             )
         except (TypeError, ValueError) as e:  # noqa: BLE001
             _say(f"  mesh repair skipped ({spec}): {e}")
@@ -648,7 +778,102 @@ def apply_mesh_repairs(
                     for r in enforced
                 )
             )
+
+    # 3) what is still below the requested minimum is held by manual or
+    # authored lines; say so, since the smallest cell sets the time step
+    from app.meshing.coord_diag import requested_min_cellsize
+
+    wanted: dict[str, float] = {}
+    for ax in _AXES:
+        value = requested_min_cellsize(mesh, axis=ax) or requested_min_cellsize(mesh)
+        if value:
+            wanted[ax] = float(value)
+    manual = {
+        ax: [float(v) for v in ((getattr(mesh, "manual_mesh_lines", None) or {}).get(ax) or [])]
+        for ax in _AXES
+    }
+    held = held_small_cells(lines, wanted, protected=prot, manual=manual)
+    for cell in held[:6]:
+        hint = (
+            " - move or delete the manual line in the Mesh editor"
+            if "manual" in cell.sources
+            else ""
+        )
+        _say(f"  WARNING small cell kept: {cell.describe()}{hint}")
+    if len(held) > 6:
+        _say(f"  WARNING small cell kept: {len(held) - 6} more below the requested minimum")
+    if held:
+        try:
+            dt = courant_timestep(lines, unit_m)
+        except Exception:  # noqa: BLE001 - the note is informational
+            dt = 0.0
+        step = f"; CFL time step {dt * 1e15:.4g} fs" if dt > 0.0 else ""
+        _say(
+            f"  note: the smallest cell ({held[0].width:.4g}) sets the FDTD time "
+            f"step{step}"
+        )
     return applied
+
+
+@dataclass
+class HeldCell:
+    """A cell below the requested minimum that no repair may widen."""
+
+    axis: str
+    lo: float
+    hi: float
+    floor: float
+    #: what pins each bounding line: "manual", "fixed" (geometry/port) or "auto"
+    sources: tuple[str, str]
+
+    @property
+    def width(self) -> float:
+        return self.hi - self.lo
+
+    def describe(self) -> str:
+        who = " + ".join(self.sources)
+        return (
+            f"{self.axis} {self.lo:.6g}..{self.hi:.6g} = {self.width:.4g} "
+            f"(min {self.floor:.4g}), lines: {who}"
+        )
+
+
+def held_small_cells(
+    lines: Mapping[str, Iterable[float]],
+    floors: Mapping[str, float],
+    protected: Mapping[str, Iterable[float]] | None = None,
+    manual: Mapping[str, Iterable[float]] | None = None,
+) -> list[HeldCell]:
+    """Return the cells narrower than the per-axis floor, smallest first.
+
+    Called after the repairs and the min-cell enforcement, every such cell is
+    one they were not allowed to fix: at least one of its lines is a manual
+    line or an authored coordinate. The smallest cell sets the FDTD time step,
+    so one stray manual line next to an automatic one can slow a run tenfold.
+    """
+    out: list[HeldCell] = []
+    for ax in _AXES:
+        floor = floors.get(ax)
+        arr = _as_array(lines.get(ax))
+        if not floor or arr.size < 2:
+            continue
+        tol = 1e-9 * max(1.0, float(arr[-1] - arr[0]))
+        man = _as_array((manual or {}).get(ax))
+        fix = _as_array((protected or {}).get(ax))
+
+        def _tag(v: float) -> str:
+            if man.size and float(np.min(np.abs(man - v))) <= max(tol, 1e-6 * floor):
+                return "manual"
+            if fix.size and float(np.min(np.abs(fix - v))) <= max(tol, 1e-6 * floor):
+                return "fixed"
+            return "auto"
+
+        widths = np.diff(arr)
+        for i in np.nonzero(widths < float(floor) * (1.0 - 1e-6))[0]:
+            lo, hi = float(arr[i]), float(arr[i + 1])
+            out.append(HeldCell(ax, lo, hi, float(floor), (_tag(lo), _tag(hi))))
+    out.sort(key=lambda c: c.width)
+    return out
 
 
 def _get(rep: Any, key: str, default: Any = None) -> Any:

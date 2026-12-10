@@ -43,6 +43,7 @@ class RepairDialog(QDialog):
         unit: str = "mm",
         preview_fn: Callable[[float], tuple[str, bool]],
         note: str = "",
+        auto_text: str = "",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -62,6 +63,13 @@ class RepairDialog(QDialog):
         self.spn_floor.setSuffix(f" {unit}")
         self.spn_floor.setValue(min(max(float(floor), lo), hi))
         self.spn_floor.setSingleStep(max((hi - lo) / 200.0, 1e-5))
+        # Grouped repair: the minimum of the range (0) means "no common floor,
+        # use each region's own local rule"; floor_value() then returns None.
+        self._auto = bool(auto_text)
+        if self._auto:
+            self.spn_floor.setMinimum(0.0)
+            self.spn_floor.setSpecialValueText(auto_text)
+            self.spn_floor.setValue(max(0.0, float(floor)))
         self.spn_floor.setToolTip(
             "Smallest cell the repaired region may keep. Raise it to coarsen the\n"
             "region further (fewer cells, longer timestep); the preview updates."
@@ -85,8 +93,11 @@ class RepairDialog(QDialog):
         self.spn_floor.valueChanged.connect(self._refresh)
         self._refresh()
 
-    def floor_value(self) -> float:
-        return float(self.spn_floor.value())
+    def floor_value(self) -> float | None:
+        value = float(self.spn_floor.value())
+        if self._auto and value <= self.spn_floor.minimum():
+            return None
+        return value
 
     def _refresh(self, *_args: object) -> None:
         try:

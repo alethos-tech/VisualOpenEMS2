@@ -109,8 +109,9 @@ def forget_session(session_id: str) -> None:
 
 
 _SIGN_IN_HINT = (
-    "Sign in with 'ant auth login' (Anthropic Console account), or set the "
-    "ANTHROPIC_API_KEY environment variable, then restart VisualopenEMS."
+    "Paste an API key in AI → Settings → 'Claude API key' and click Save key "
+    "(used at once, no restart), or sign in with 'ant auth login' "
+    "(Anthropic Console account)."
 )
 
 
@@ -120,6 +121,19 @@ def describe_error(exc: BaseException) -> str:
         import anthropic
     except ImportError:  # pragma: no cover - checked before any request
         return str(exc)
+    # With no credentials at all the SDK raises a plain TypeError when the
+    # client is built ("Could not resolve authentication method ..."); with an
+    # ANTHROPIC_CONFIG_DIR / ANTHROPIC_PROFILE that holds no profile it says
+    # "Config file not found ...".  Neither is an anthropic.APIError.
+    if not isinstance(exc, anthropic.APIError):
+        lowered = str(exc).lower()
+        if "authentication method" in lowered:
+            return "No Claude credentials found. " + _SIGN_IN_HINT
+        if "config file not found" in lowered:
+            return (
+                "No Claude credentials found: the 'ant auth login' profile "
+                f"is missing ({exc}). " + _SIGN_IN_HINT
+            )
     if isinstance(exc, anthropic.AuthenticationError):
         return "Claude rejected the credentials. " + _SIGN_IN_HINT
     if isinstance(exc, anthropic.PermissionDeniedError):

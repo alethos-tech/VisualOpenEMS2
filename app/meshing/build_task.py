@@ -65,7 +65,9 @@ def _domain_grid_lines(primitives, mesh, boundary, targets):
     margins = air_margin_units(mesh, list(boundary.air_margin), targets)
     dlo = [lo[i] - float(margins[2 * i]) for i in range(3)]
     dhi = [hi[i] + float(margins[2 * i + 1]) for i in range(3)]
-    return dlo, dhi
+    from app.meshing.symmetry import clip_box
+
+    return clip_box(dlo, dhi, boundary)
 
 
 def build_scene_csx(
@@ -441,6 +443,30 @@ def build_mesh_and_validate(
                 )
             except Exception as e:  # noqa: BLE001
                 _log(f"circ_waveguide port preview failed: {e}")
+        elif port.type == "waveguide":
+            # CST-style port: the run script solves the port face's modes. The
+            # mesh build does the same solve, so the modes can be checked
+            # before a run (log + port_modes/<port>_modes.png); the openEMS
+            # port itself (mode files, openEMS 0.37) is left to the run.
+            if build_mesh:
+                try:
+                    from app.simulation.wg_modes import solve_port_face
+
+                    b_start, b_stop = port.oriented(start, stop)
+                    solve_port_face(
+                        CSX,
+                        port,
+                        idx,
+                        b_start,
+                        b_stop,
+                        float(project.mesh.unit_to_meters()),
+                        float(project.mesh.start_frequency),
+                        float(project.mesh.stop_frequency),
+                        work_dir / "port_modes",
+                        log=_log,
+                    )
+                except Exception as e:  # noqa: BLE001 - a preview, not the run
+                    _log(f"waveguide port '{port.name}': mode preview failed: {e}")
         else:
             # openEMS raises a bare "start and stop may not be identical in
             # excitation direction"; name the port and axis instead.
@@ -643,6 +669,7 @@ def build_mesh_and_validate(
             ports=active_ports,
             max_grading=mesh.effective_max_grading_ratio(),
             coord_system=mesh.coord_system,
+            boundary=project.boundary,
         )
         lines.extend(report_to_lines(report))
         # Timing / feasibility picture of THIS mesh (smallest cell -> timestep,
