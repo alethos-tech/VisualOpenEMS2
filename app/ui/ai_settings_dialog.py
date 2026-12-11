@@ -29,7 +29,14 @@ from app.ai.backend import (
     describe_error,
     resolve_model,
 )
-from app.ai.credentials import credential_source, forget_api_key, save_api_key
+from app.ai.credentials import (
+    credential_source,
+    default_key_file,
+    forget_api_key,
+    key_file_path,
+    read_key_file,
+    save_api_key,
+)
 from app.settings import AppSettings
 from app.ui.tab_help import show_tab_help
 
@@ -63,20 +70,39 @@ class AiSettingsDialog(QDialog):
             "Claude sends the prompt shown in 'What the AI sees…' to the "
             "Anthropic API. Claude gets no tools: it cannot read files or run "
             "commands on this computer.\nPaste an API key below (Save key) or "
-            "sign in with 'ant auth login'; no key is stored in these settings."
+            "sign in with 'ant auth login'; the key is kept in a separate key "
+            "file, never in these settings or in a project."
         )
         form.addRow("Provider", self.cmb_provider)
 
-        # API key: handed to the SDK through ANTHROPIC_API_KEY (this process
-        # and the Windows user environment), never into app_settings.json.
+        # Key file: holds the API key outside the application and project
+        # folders. Only its path goes into app_settings.json.
+        self.ed_key_file = QLineEdit(str(getattr(settings, "ai_api_key_file", "") or ""))
+        self.ed_key_file.setPlaceholderText(f"empty = {default_key_file()}")
+        self.ed_key_file.setToolTip(
+            "File (or folder) that holds the Claude API key. Keep it outside "
+            "the VisualopenEMS and project folders so that exporting or sharing "
+            "them never carries the key. Only this path is saved in the settings."
+        )
+        self.ed_key_file.textChanged.connect(lambda _text: self._refresh_credentials())
+        file_row = QHBoxLayout()
+        file_row.addWidget(self.ed_key_file, 1)
+        self.btn_browse_key = QPushButton("Browse…")
+        self.btn_browse_key.setToolTip("Choose where the key file is kept")
+        self.btn_browse_key.clicked.connect(self._browse_key_file)
+        file_row.addWidget(self.btn_browse_key)
+        form.addRow("Key file", file_row)
+
+        # API key: written to the key file and passed to the SDK directly;
+        # never into app_settings.json, a project, or the environment.
         self.ed_api_key = QLineEdit()
         self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_api_key.setPlaceholderText("sk-ant-…  (paste, then Save key)")
         self.ed_api_key.setToolTip(
-            "Anthropic API key from console.anthropic.com → API keys.\n"
-            "Save key sets ANTHROPIC_API_KEY for this session at once and in "
-            "your Windows user environment for later sessions. It is not "
-            "written to the VisualopenEMS settings file."
+            "Anthropic API key from platform.claude.com → API keys.\n"
+            "Save key writes it to the key file above; it is read for each "
+            "request and never placed in the settings, a project or the "
+            "environment."
         )
         key_row = QHBoxLayout()
         key_row.addWidget(self.ed_api_key, 1)
@@ -84,7 +110,10 @@ class AiSettingsDialog(QDialog):
         self.btn_save_key.clicked.connect(self._save_key)
         key_row.addWidget(self.btn_save_key)
         self.btn_forget_key = QPushButton("Remove")
-        self.btn_forget_key.setToolTip("Remove ANTHROPIC_API_KEY again")
+        self.btn_forget_key.setToolTip(
+            "Delete the key file (and any ANTHROPIC_API_KEY left by an "
+            "earlier version)"
+        )
         self.btn_forget_key.clicked.connect(self._forget_key)
         key_row.addWidget(self.btn_forget_key)
         form.addRow("Claude API key", key_row)
@@ -226,8 +255,23 @@ class AiSettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+    def _key_file_setting(self) -> str:
+        return self.ed_key_file.text().strip()
+
+    def _browse_key_file(self) -> None:
+        current = key_file_path(self._key_file_setting())
+        path, _filter = QFileDialog.getSaveFileName(
+            self,
+            "Claude API key file",
+            str(current),
+            "Text files (*.txt);;All files (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if path:
+            self.ed_key_file.setText(path)
+
     def _refresh_credentials(self) -> None:
-        source = credential_source()
+        source = credential_source(key_file=self._key_file_setting())
         if source:
             self.lbl_credentials.setText(f"✔ Claude will use: {source}")
             self.lbl_credentials.setStyleSheet("color: #2e7d32;")
@@ -240,13 +284,17 @@ class AiSettingsDialog(QDialog):
 
     def _save_key(self) -> None:
         try:
-            message = save_api_key(self.ed_api_key.text())
+            message = save_api_key(
+                self.ed_api_key.text(), key_file=self._key_file_setting()
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Claude API key", str(exc))
             return
         except OSError as exc:
-            # The key is set for this session; only the persistence failed.
-            message = f"Key set for this session only (could not save it: {exc})."
+            QMessageBox.warning(
+                self, "Claude API key", f"Could not write the key file:\n{exc}"
+            )
+            return
         self.ed_api_key.clear()
         # Choosing a key means the user wants Claude, not offline mode.
         index = self.cmb_provider.findData("claude")
@@ -261,7 +309,7 @@ class AiSettingsDialog(QDialog):
 
     def _forget_key(self) -> None:
         try:
-            message = forget_api_key()
+            message = forget_api_key(key_file=self._key_file_setting())
         except OSError as exc:
             message = f"Removed for this session (registry: {exc})."
         self._refresh_credentials()
@@ -364,7 +412,12 @@ class AiSettingsDialog(QDialog):
             import anthropic
 
             # Only reads the model's metadata: no prompt or project data.
-            client = anthropic.Anthropic(timeout=20.0, max_retries=0)
+            key = read_key_file(self._key_file_setting())
+            client = (
+                anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=0)
+                if key
+                else anthropic.Anthropic(timeout=20.0, max_retries=0)
+            )
             info = client.models.retrieve(model)
         except Exception as exc:  # noqa: BLE001 - show a readable reason
             QApplication.restoreOverrideCursor()
@@ -383,6 +436,7 @@ class AiSettingsDialog(QDialog):
             self.cmb_provider.currentData() or "offline"
         )
         self.settings.ai_model = self.ed_model.text().strip()
+        self.settings.ai_api_key_file = self._key_file_setting()
         self.settings.ai_timeout_s = int(self.spn_timeout.value())
         self.settings.ai_answer_language = str(
             self.cmb_language.currentData() or "auto"

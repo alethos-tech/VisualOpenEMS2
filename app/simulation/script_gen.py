@@ -908,6 +908,7 @@ def main() -> int:
         else:
             print("Unsupported port type:", port.type)
 
+    _dump_boxes = {}  # dump name -> its CSXCAD box, refitted once the grid exists
     if project.sim.field_dumps_enabled:
         for dump in project.dumps:
             if not dump.enabled:
@@ -951,7 +952,9 @@ def main() -> int:
             ):
                 props_kw["opt_resolution"] = [float(v) for v in opt_res]
             d = CSX.AddDump(dump.name, dump_type=dump_type, **props_kw)
-            d.AddBox([f32(x) for x in dump.start], [f32(x) for x in dump.stop])
+            _dump_boxes[dump.name] = d.AddBox(
+                [f32(x) for x in dump.start], [f32(x) for x in dump.stop]
+            )
 
     print("Registered easyMesh primitives:", len(primitives_mesh_setup))
     # easyMesh can emit numpy RuntimeWarnings (mean of empty slice) — not fatal
@@ -1234,19 +1237,24 @@ def main() -> int:
     nf2ff_box = None
     domain = get_domain_box(CSX)
     if domain is not None:
+        from app.meshing.bounds import fit_dump_box_to_grid as _fit_dump
+
+        _grid_lines = [list(CSX.GetGrid().GetLines(a)) for a in "xyz"]
         for dump in project.dumps:
-            if not dump.enabled:
+            if not dump.enabled or dump.name not in _dump_boxes:
                 continue
-            lo = [min(float(dump.start[i]), float(dump.stop[i])) for i in range(3)]
-            hi = [max(float(dump.start[i]), float(dump.stop[i])) for i in range(3)]
-            if any(
-                lo[i] < domain[0][i] - 1e-6 or hi[i] > domain[1][i] + 1e-6
-                for i in range(3)
-            ):
+            fitted = _fit_dump(dump.start, dump.stop, _grid_lines)
+            if fitted is None:
                 print(
                     f"WARNING: dump '{dump.name}' box {dump.start} -> {dump.stop} is outside "
                     f"the FDTD domain {domain[0]} -> {domain[1]}; openEMS will disable it"
                 )
+                continue
+            lo, hi, notes = fitted
+            if notes:
+                _dump_boxes[dump.name].SetStart([f32(v) for v in lo])
+                _dump_boxes[dump.name].SetStop([f32(v) for v in hi])
+                print(f"Field dump '{dump.name}' adjusted: " + "; ".join(notes))
     if project.sim.nf2ff_enabled and project.nf2ff.enabled and project.mesh.is_cylindrical:
         print("NF2FF skipped: far-field post-processing is not supported in "
               "cylindrical mode (S-params and field dumps still run)")
@@ -1270,7 +1278,17 @@ def main() -> int:
                     for a, b in zip(clamped[0] + clamped[1], nf_start + nf_stop)
                 ):
                     print(f"NF2FF box clamped into FDTD domain: {nf_start} -> {nf_stop} => {clamped[0]} -> {clamped[1]}")
-                nf_start, nf_stop = clamped
+                # A face that crossed a symmetry plane belongs ON the plane:
+                # the clamp's pad would push it off (1 drawing unit inside the
+                # cut domain edge), so nf2ff_faces no longer sees it there and
+                # mirrors nothing - the far field of a quarter model then comes
+                # from a box face cutting through the structure (horn: Dmax
+                # 14.1 -> 9.0 dBi, Prad / 10).  Pin it back onto the plane.
+                from app.meshing.symmetry import pin_to_planes as _pin_to_planes
+
+                nf_start, nf_stop = _pin_to_planes(
+                    project.boundary, nf_start, nf_stop, clamped[0], clamped[1]
+                )
         # Snap all six box faces onto existing grid lines. openEMS expands
         # each dump face independently to the enclosing cell: a zero-extent
         # face snaps to the nearest line while a finite-extent face expands
@@ -1300,30 +1318,74 @@ def main() -> int:
             nf_stop[_ny] = _e
         if _snapped:
             print(f"NF2FF box snapped to grid lines: {nf_start} -> {nf_stop}")
-        # A box only a few mm from an electrically large antenna sits in the
-        # reactive near field and overestimates Prad (efficiency > 1).  Warn
-        # before the run; the Fit button now uses at least lambda/2.
+        # NF2FF box placement rule (app.meshing.bounds): at least lambda/10
+        # off the geometry and at least lambda/4 inside the PML, on the box as
+        # snapped above.  Printed in the '[WARNING] code: ...' form so the run
+        # status lists each violation as its own finding.  A warning, never a
+        # block: a manually placed box stays the user's decision.
         try:
-            from app.meshing.bounds import nf2ff_box_clearance_units
-
-            _clearance, _clear_face = nf2ff_box_clearance_units(
-                primitives, nf_start, nf_stop
+            from app.meshing.bounds import (
+                nf2ff_box_clearance_units,
+                nf2ff_clearance_limits_units,
+                nf2ff_pml_clearance_units,
+                nf2ff_required_air_margin_units,
             )
-            _lambda = float(targets.lambda_min_units)
-            if np.isfinite(_clearance) and _clearance < 0.25 * _lambda:
+
+            from app.meshing.symmetry import planes as _sym_planes_chk
+
+            _geo_min, _pml_min = nf2ff_clearance_limits_units(targets)
+            # Against the full structure: a face on a symmetry plane stands
+            # for its mirror image, so unfold the box across each plane.
+            _chk_start, _chk_stop = list(nf_start), list(nf_stop)
+            for _ax, (_kind, _plane) in _sym_planes_chk(project.boundary).items():
+                _i = "xyz".index(_ax)
+                _far = max(_chk_start[_i], _chk_stop[_i])
+                if min(_chk_start[_i], _chk_stop[_i]) <= _plane + 1e-9:
+                    _chk_start[_i], _chk_stop[_i] = 2.0 * _plane - _far, _far
+            _clearance, _clear_face = nf2ff_box_clearance_units(
+                prims, _chk_start, _chk_stop
+            )
+            if np.isfinite(_clearance) and _clearance < _geo_min:
                 print(
-                    f"WARNING: NF2FF box is only {_clearance:.4g} from the "
-                    f"geometry on {_clear_face} (< lambda/4 = "
-                    f"{0.25 * _lambda:.4g}). The reactive near field can "
-                    "overestimate Prad/efficiency — use 'Fit NF2FF to "
-                    "Geometry' with a larger margin or antenna mode.",
+                    f"[WARNING] nf2ff_geometry_clearance: NF2FF box is only "
+                    f"{_clearance:.4g} from the geometry on {_clear_face} "
+                    f"(rule: >= lambda/10 = {_geo_min:.4g}); move it out or "
+                    "use 'Fit NF2FF to Geometry'.",
                     flush=True,
                 )
-            elif np.isfinite(_clearance) and _clearance < 0.5 * _lambda:
+            from app.meshing.symmetry import planes as _sym_planes_pml
+
+            _bnd = project.boundary
+            _pml_cells = [
+                int(getattr(_bnd, "pml_size", 8) or 8)
+                if str(getattr(_bnd, _face, "")).upper().startswith("PML")
+                else 0
+                for _face in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")
+            ]
+            # The min face of an axis cut by a symmetry plane is the PEC/PMC
+            # wall on the plane, not a PML: no clearance applies there.
+            for _sym_ax in _sym_planes_pml(_bnd):
+                _pml_cells[2 * "xyz".index(_sym_ax)] = 0
+            _pml_clear, _pml_face = nf2ff_pml_clearance_units(
+                [np.asarray(_grid.GetLines(_ax), dtype=float) for _ax in range(3)],
+                _pml_cells,
+                nf_start,
+                nf_stop,
+            )
+            if np.isfinite(_pml_clear) and _pml_clear < _pml_min:
                 print(
-                    f"NOTE: NF2FF box clearance {_clearance:.4g} on "
-                    f"{_clear_face} is below lambda/2 = {0.5 * _lambda:.4g}; "
-                    "a larger box is safer for absolute Prad/efficiency.",
+                    f"[WARNING] nf2ff_pml_clearance: NF2FF box is only "
+                    f"{_pml_clear:.4g} from the PML on {_pml_face} (rule: >= "
+                    f"lambda/4 = {_pml_min:.4g}); the recorded fields are "
+                    "corrupted near the absorber. Shrink the box (auto mode / "
+                    "'Fit NF2FF to Geometry') or enlarge the air margin to >= "
+                    f"{nf2ff_required_air_margin_units(targets):.4g}.",
+                    flush=True,
+                )
+            elif np.isfinite(_pml_clear):
+                print(
+                    f"NF2FF box clearance: geometry {_clearance:.4g} "
+                    f"({_clear_face}), PML {_pml_clear:.4g} ({_pml_face})",
                     flush=True,
                 )
         except Exception as _e:  # noqa: BLE001 — a warning must not block

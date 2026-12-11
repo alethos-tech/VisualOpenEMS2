@@ -126,6 +126,9 @@ class AppSettings:
     ai_provider: str = "offline"
     #: Claude model ID; empty = app.ai.backend.DEFAULT_CLAUDE_MODEL
     ai_model: str = ""
+    #: path of the API key file (the path only, never the key);
+    #: empty = app.ai.credentials.default_key_file()
+    ai_api_key_file: str = ""
     ai_timeout_s: int = 180
     #: auto | de | en
     ai_answer_language: str = "auto"

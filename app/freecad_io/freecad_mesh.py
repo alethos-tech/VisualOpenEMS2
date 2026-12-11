@@ -59,6 +59,7 @@ import numpy as np
 SRC = Path(r"__SRC__")
 OUT = Path(r"__OUT__")
 DEFL = float(__DEFL__)
+ANALYTIC = bool(__ANALYTIC__)
 
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -433,7 +434,7 @@ for obj in doc.Objects:
         # Prefer a native openEMS primitive (sphere/box/cylinder/polygon)
         # over tessellation — exact geometry, cheaper FDTD mesh, and the
         # element stays editable in the GUI. Unknown shapes fall back to STL.
-        prim = _analytic_prim(solid)
+        prim = _analytic_prim(solid) if ANALYTIC else None
         tris = None
         if prim is None:
             tris = _tris_from_shape(solid, DEFL)
@@ -491,8 +492,13 @@ def tessellate_cad_to_meshes(
     out_dir: Path | str,
     linear_deflection: float = 0.15,
     timeout: int = 180,
+    analytic: bool = True,
 ) -> CadMeshResult:
-    """Convert FCStd/STEP/STP into per-object STL + npy meshes via FreeCADCmd."""
+    """Convert FCStd/STEP/STP into per-object STL + npy meshes via FreeCADCmd.
+
+    ``analytic=False`` tessellates every solid, even one that matches a native
+    openEMS primitive (box, cylinder, ...), so each object gets an STL file.
+    """
     path = Path(path)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -523,6 +529,7 @@ def tessellate_cad_to_meshes(
         _FREECAD_TESS_CODE.replace("__SRC__", str(path).replace("\\", "/"))
         .replace("__OUT__", str(out_dir).replace("\\", "/"))
         .replace("__DEFL__", repr(float(linear_deflection)))
+        .replace("__ANALYTIC__", "True" if analytic else "False")
         .replace("__PORT_HELPER__", freecad_extract_ports_code())
     )
     # FreeCADCmd -c can crash on large scripts — write a real file instead

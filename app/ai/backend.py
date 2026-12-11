@@ -164,9 +164,11 @@ class ClaudeBackend(AiBackend):
 
     name = "Claude"
 
-    def __init__(self, client: Any = None) -> None:
+    def __init__(self, client: Any = None, key_file: str = "") -> None:
         #: injected client (tests); otherwise created per request
         self._client = client
+        #: key file from the settings; empty = the default per-user file
+        self._key_file = str(key_file or "")
         self._stream: Any = None
         self._lock = threading.Lock()
         self._cancelled = False
@@ -180,7 +182,14 @@ class ClaudeBackend(AiBackend):
             return self._client
         import anthropic
 
-        # Credentials come from the environment or an `ant auth login` profile.
+        from app.ai.credentials import read_key_file
+
+        # The key file wins and is passed directly, never via the environment;
+        # without one the SDK falls back to the environment or an
+        # `ant auth login` profile.
+        key = read_key_file(self._key_file)
+        if key:
+            return anthropic.Anthropic(api_key=key, timeout=float(timeout), max_retries=2)
         return anthropic.Anthropic(timeout=float(timeout), max_retries=2)
 
     def cancel(self) -> None:
@@ -335,7 +344,7 @@ def make_backend(settings: Any) -> AiBackend | None:
     provider = str(getattr(settings, "ai_provider", "offline") or "offline")
     if provider != "claude":
         return None
-    return ClaudeBackend()
+    return ClaudeBackend(key_file=str(getattr(settings, "ai_api_key_file", "") or ""))
 
 
 class MockBackend(AiBackend):

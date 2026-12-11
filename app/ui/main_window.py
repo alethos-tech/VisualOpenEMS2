@@ -1294,6 +1294,10 @@ class MainWindow(QMainWindow):
             "100% = end criteria reached (minimum energy in dB).\n"
             "The marker shows the highest value reached (peak hold)."
         )
+        # Cell count of the last mesh build (set in _finish_mesh_build).
+        self.lbl_mesh_cells = QLabel("")
+        self.lbl_mesh_cells.setVisible(False)
+        self.status.addPermanentWidget(self.lbl_mesh_cells)
         self.lbl_engine = QLabel("")
         self.lbl_engine.setVisible(False)
         self.status.addPermanentWidget(self.lbl_engine)
@@ -1317,6 +1321,7 @@ class MainWindow(QMainWindow):
         # log-area options (show/hide the log panel, pick a log tab, …).
         for w in (
             self.status,
+            self.lbl_mesh_cells,
             self.lbl_engine,
             self.progress,
             self.progress_energy,
@@ -1475,7 +1480,11 @@ class MainWindow(QMainWindow):
 
         available = backend.is_available()
         model = resolve_model(str(getattr(self.settings, "ai_model", "") or ""))
-        signed_in = bool(credential_source())
+        signed_in = bool(
+            credential_source(
+                key_file=str(getattr(self.settings, "ai_api_key_file", "") or "")
+            )
+        )
         panel.set_backend_status(
             "Claude"
             + ("" if available else " · SDK missing")
@@ -1606,10 +1615,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             fmenu,
-            "Import CST Studio Package\u2026",
+            "Import CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         add_action(fmenu, "FreeCAD\u2026", btn=self.btn_freecad)
         add_action(
@@ -1745,10 +1755,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             import_menu,
-            "CST Studio Package\u2026",
+            "CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         import_menu.addSeparator()
         add_action(
@@ -2732,7 +2743,20 @@ class MainWindow(QMainWindow):
         self._last_csx = None
         self._last_fdtd = None
         self._mesh_deleted = True
+        self._set_mesh_cell_count(None)
         self._log("Mesh deleted. Click 'Build Mesh' to recreate it.")
+
+    def _set_mesh_cell_count(self, timing) -> None:
+        """Show the cell count of the last mesh build in the status bar."""
+        from app.meshing.timing import cell_count_text, cell_count_tooltip
+
+        label = getattr(self, "lbl_mesh_cells", None)
+        if label is None:
+            return
+        text = cell_count_text(timing)
+        label.setText(text)
+        label.setToolTip(cell_count_tooltip(timing))
+        label.setVisible(bool(text))
 
     def _on_prepare_scene(self) -> None:
         """Show geometry + domain box + NF2FF box WITHOUT building a mesh.
@@ -2760,6 +2784,7 @@ class MainWindow(QMainWindow):
             return
         self._last_csx = result.csx
         self._last_fdtd = result.fdtd
+        self._set_mesh_cell_count(None)  # scene only: no mesh yet
         try:
             self.mesh_viewer.set_project_context(
                 project=self.project,
@@ -2999,6 +3024,7 @@ class MainWindow(QMainWindow):
             self._allow_auto_results = auto_results
             self._allow_auto_nf2ff = auto_nf2ff
         self._reset_engine_progress()
+        self._set_mesh_cell_count(None)  # the old mesh's cells no longer apply
         self.status.clearMessage()
         self.status.showMessage("Ready")
 
@@ -7044,13 +7070,17 @@ class MainWindow(QMainWindow):
             self._suggest_kicad_ports(path, notify_empty=False)
 
     def _on_import_cst(self) -> None:
-        """Pick a CST export package folder, manifest.json or ZIP."""
+        """Pick a native .cst project, or a CST export package folder, manifest.json or ZIP."""
         box = QMessageBox(self)
-        box.setWindowTitle("CST Studio Paket importieren")
-        box.setText("CST-Exportpaket auswählen:")
+        box.setWindowTitle("Import CST Studio")
+        box.setText("Choose a CST project or export package:")
         box.setInformativeText(
-            "Erwartet wird ein Ordner oder ZIP mit manifest.json und einer "
-            "STL pro Solid. Das native .cst-Projekt wird nicht gelesen."
+            "A native .cst project (CST 2020 or later) is read directly; its "
+            "STEP geometry is tessellated with FreeCAD. Alternatively, a folder "
+            "or ZIP with manifest.json and one STL per solid."
+        )
+        cst_btn = box.addButton(
+            ".cst project\u2026", QMessageBox.ButtonRole.AcceptRole
         )
         file_btn = box.addButton(
             "ZIP / manifest.json\u2026", QMessageBox.ButtonRole.AcceptRole
@@ -7060,7 +7090,14 @@ class MainWindow(QMainWindow):
         box.exec()
         clicked = box.clickedButton()
         path = ""
-        if clicked is file_btn:
+        if clicked is cst_btn:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "CST project (.cst)",
+                str(self.settings.work_path()),
+                "CST project (*.cst);;All files (*)",
+            )
+        elif clicked is file_btn:
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "CST-Exportpaket (ZIP oder manifest.json)",
@@ -7088,9 +7125,19 @@ class MainWindow(QMainWindow):
 
         spec = getattr(self.project, "cst", None) or CstSpec()
         work_root = self.settings.work_path() / "imported"
+        native = Path(path).suffix.lower() == ".cst"
+        if native:
+            self._log(
+                f"CST: reading native project {Path(path).name} "
+                "(FreeCAD tessellates the STEP geometry)\u2026"
+            )
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.processEvents()
         try:
             inspection = inspect_cst_package(
-                path, work_dir=work_root / "cst_packages"
+                path,
+                work_dir=work_root / "cst_packages",
+                freecad_cmd=self.settings.freecad_cmd,
             )
         except Exception as exc:  # noqa: BLE001 - GUI must report, not crash
             QMessageBox.critical(
@@ -7098,6 +7145,9 @@ class MainWindow(QMainWindow):
             )
             self._log(f"CST import failed: {exc}")
             return
+        finally:
+            if native:
+                QApplication.restoreOverrideCursor()
         if not inspection.ok:
             message = "\n".join(inspection.warnings) or "Unbekannter Fehler"
             QMessageBox.warning(self, "CST-Import", message)
@@ -10374,6 +10424,7 @@ class MainWindow(QMainWindow):
         text = "\n".join(lines)
         self._set_mesh_report(text)
         self._last_mesh_timing = getattr(result, "timing", None)
+        self._set_mesh_cell_count(self._last_mesh_timing)
         self._last_coord_diag = getattr(result, "coord_diag", None)
         if self._last_mesh_timing is not None:
             from app.meshing.timing import summary_line

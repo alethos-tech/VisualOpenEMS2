@@ -112,3 +112,27 @@ def test_the_port_mode_decides_pec_or_pmc():
     errors = sym.check_port_mode(cs, te10, wrong, "p1")
     assert len(errors) == 1 and "needs PMC" in errors[0]
     assert sym.check_port_mode(cs, te10, _quarter(), "p1") == []
+
+
+def test_a_padded_box_is_pinned_back_onto_the_planes_and_mirrored():
+    # The W-band horn quarter model: the auto box crosses x = 0 and y = 0, the
+    # run script shrinks it 1 unit inside the cut domain [0, 7.4] -> its min
+    # faces landed at x = y = 1.0, nf2ff_faces mirrored nothing and the far
+    # field came from a face cutting through the horn (Dmax 14.1 -> 9.0 dBi).
+    original = ([-4.83, -4.75, -10.72], [4.83, 4.75, 9.72])
+    # what the run script's clamp_box_into_domain (pad = 1) made of it
+    clamped = ([1.0, 1.0, -10.72], [4.83, 4.75, 9.72])
+    s, e = sym.pin_to_planes(_quarter(), *original, *clamped)
+    assert s == pytest.approx([0.0, 0.0, -10.72])
+    assert e == pytest.approx([4.83, 4.75, 9.72])
+    _s, _e, dirs, mirror, centre = sym.nf2ff_faces(_quarter(), s, e)
+    assert mirror == [2, 0, 1, 0, 0, 0]  # PMC on x = 0, PEC on y = 0
+    assert dirs == [False, True, False, True, True, True]
+    assert centre == [0.0, 0.0, None]
+
+
+def test_pinning_leaves_a_box_that_does_not_reach_the_plane():
+    s, e = sym.pin_to_planes(
+        _quarter(), [0.5, 0.5, -1.0], [2.0, 2.0, 1.0], [0.5, 0.5, -1.0], [2.0, 2.0, 1.0]
+    )
+    assert s == [0.5, 0.5, -1.0] and e == [2.0, 2.0, 1.0]

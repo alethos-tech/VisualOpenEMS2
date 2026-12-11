@@ -1,16 +1,22 @@
 """Where the Claude credentials come from, and how to save an API key.
 
-The Anthropic SDK resolves credentials in this order: ``ANTHROPIC_API_KEY``,
-``ANTHROPIC_AUTH_TOKEN``, then a profile written by ``ant auth login``
-(``%APPDATA%\\Anthropic`` on Windows, ``~/.config/anthropic`` elsewhere, or
-``ANTHROPIC_CONFIG_DIR``).  When none is present the SDK raises a bare
-``TypeError`` ("Could not resolve authentication method") as soon as a client
-is built, which is what made the assistant look 'not connected'.
+The API key lives in a **key file outside the application and project
+folders**, by default ``%APPDATA%\\VisualOpenEMS\\anthropic_api_key.txt`` on
+Windows (``~/.config/visualopenems/anthropic_api_key.txt`` elsewhere); another
+location can be chosen in AI settings.  The file is read for each request and
+the key is handed to the SDK directly (``Anthropic(api_key=...)``).  It is never
+written to the VisualopenEMS settings file, to a project, or to the environment,
+so exporting or sharing a project, the settings or the application folder does
+not carry the key along, and the simulation subprocesses do not inherit it.
 
-The key is never written to the VisualopenEMS settings file.  ``save_api_key``
-puts it where the SDK already looks: the ``ANTHROPIC_API_KEY`` variable of the
-running process (takes effect at once, no restart) and, on Windows, the
-per-user environment (``HKCU\\Environment``) so it survives a restart.
+Without a key file the Anthropic SDK resolves credentials itself:
+``ANTHROPIC_API_KEY``, ``ANTHROPIC_AUTH_TOKEN``, then a profile written by
+``ant auth login`` (``%APPDATA%\\Anthropic`` on Windows, ``~/.config/anthropic``
+elsewhere, or ``ANTHROPIC_CONFIG_DIR``).  When none is present the SDK raises a
+bare ``TypeError`` ("Could not resolve authentication method").
+
+Earlier versions stored the key in the Windows user environment
+(``HKCU\\Environment``); ``forget_api_key`` also removes that legacy copy.
 """
 
 from __future__ import annotations
@@ -24,6 +30,8 @@ ENV_API_KEY = "ANTHROPIC_API_KEY"
 ENV_AUTH_TOKEN = "ANTHROPIC_AUTH_TOKEN"
 ENV_PROFILE = "ANTHROPIC_PROFILE"
 ENV_CONFIG_DIR = "ANTHROPIC_CONFIG_DIR"
+
+KEY_FILE_NAME = "anthropic_api_key.txt"
 
 #: Writes (value) or deletes (None) the persistent per-user variable.
 PersistFn = Callable[[str, "str | None"], None]
@@ -42,11 +50,74 @@ def profile_dir(environ: MutableMapping[str, str] | None = None) -> Path:
     return Path.home() / ".config" / "anthropic"
 
 
-def credential_source(environ: MutableMapping[str, str] | None = None) -> str:
-    """Name the credential the SDK will use, or ``""`` when there is none."""
+def default_key_file(environ: MutableMapping[str, str] | None = None) -> Path:
+    """Per-user key file, outside the application and project folders."""
     env = os.environ if environ is None else environ
+    if sys.platform == "win32":
+        appdata = str(env.get("APPDATA", "") or "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "VisualOpenEMS" / KEY_FILE_NAME
+    return Path.home() / ".config" / "visualopenems" / KEY_FILE_NAME
+
+
+def key_file_path(
+    key_file: Path | str | None = None,
+    environ: MutableMapping[str, str] | None = None,
+) -> Path:
+    """The configured key file, or the default one when none is configured.
+
+    A folder is accepted as well: the key file is then ``KEY_FILE_NAME`` in it.
+    """
+    text = str(key_file or "").strip().strip('"')
+    if not text:
+        return default_key_file(environ)
+    path = Path(os.path.expandvars(os.path.expanduser(text)))
+    if path.is_dir():
+        path = path / KEY_FILE_NAME
+    return path
+
+
+def _check_key(key: str) -> str:
+    value = str(key or "").strip()
+    if not value:
+        raise ValueError("The API key is empty.")
+    if not value.startswith("sk-ant-"):
+        raise ValueError(
+            "This does not look like an Anthropic API key (it should start "
+            "with 'sk-ant-'). Create one at platform.claude.com → API keys."
+        )
+    return value
+
+
+def read_key_file(key_file: Path | str | None = None) -> str:
+    """Return the key stored in the key file, or ``""`` if there is none."""
+    path = key_file_path(key_file)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    # First non-empty, non-comment line; tolerate a 'KEY=value' form.
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line and not line.startswith("sk-ant-"):
+            line = line.split("=", 1)[1].strip().strip('"').strip("'")
+        return line if line.startswith("sk-ant-") else ""
+    return ""
+
+
+def credential_source(
+    environ: MutableMapping[str, str] | None = None,
+    key_file: Path | str | None = None,
+) -> str:
+    """Name the credential that will be used, or ``""`` when there is none."""
+    env = os.environ if environ is None else environ
+    path = key_file_path(key_file, env)
+    if read_key_file(path):
+        return f"key file ({path})"
     if str(env.get(ENV_API_KEY, "") or "").strip():
-        return "API key (ANTHROPIC_API_KEY)"
+        return "API key (ANTHROPIC_API_KEY environment variable)"
     if str(env.get(ENV_AUTH_TOKEN, "") or "").strip():
         return "token (ANTHROPIC_AUTH_TOKEN)"
     folder = profile_dir(env)
@@ -66,6 +137,30 @@ def mask_key(key: str) -> str:
     if len(value) <= 12:
         return "…" if value else ""
     return f"{value[:7]}…{value[-4:]}"
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write *text* to *path* readable by the current user only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    # 0o600 on POSIX; on Windows the per-user %APPDATA% ACL applies.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def save_api_key(key: str, *, key_file: Path | str | None = None) -> str:
+    """Store *key* in the key file; return a short status message.
+
+    Raises ``ValueError`` for an empty key or one that is plainly not an
+    Anthropic API key (they start with ``sk-ant-``), and ``OSError`` when the
+    file cannot be written.
+    """
+    value = _check_key(key)
+    path = key_file_path(key_file)
+    _write_private(path, value + "\n")
+    return f"Key {mask_key(value)} saved to the key file:\n{path}"
 
 
 def _persist_windows_user_env(name: str, value: str | None) -> None:
@@ -96,52 +191,26 @@ def _default_persist() -> PersistFn | None:
     return _persist_windows_user_env if sys.platform == "win32" else None
 
 
-def save_api_key(
-    key: str,
-    *,
-    environ: MutableMapping[str, str] | None = None,
-    persist: PersistFn | None = None,
-    remember: bool = True,
-) -> str:
-    """Make *key* the API key the SDK uses; return a short status message.
-
-    Raises ``ValueError`` for an empty key or one that is plainly not an
-    Anthropic API key (they start with ``sk-ant-``).
-    """
-    value = str(key or "").strip()
-    if not value:
-        raise ValueError("The API key is empty.")
-    if not value.startswith("sk-ant-"):
-        raise ValueError(
-            "This does not look like an Anthropic API key (it should start "
-            "with 'sk-ant-'). Create one at console.anthropic.com → API keys."
-        )
-    env = os.environ if environ is None else environ
-    env[ENV_API_KEY] = value
-    if not remember:
-        return f"Key {mask_key(value)} is used until VisualopenEMS closes."
-    writer = persist if persist is not None else _default_persist()
-    if writer is None:
-        return (
-            f"Key {mask_key(value)} is used until VisualopenEMS closes. "
-            f"Export {ENV_API_KEY} in your shell profile to keep it."
-        )
-    writer(ENV_API_KEY, value)
-    return (
-        f"Key {mask_key(value)} saved to your Windows user environment "
-        f"({ENV_API_KEY}); it is used now and after a restart."
-    )
-
-
 def forget_api_key(
     *,
+    key_file: Path | str | None = None,
     environ: MutableMapping[str, str] | None = None,
     persist: PersistFn | None = None,
 ) -> str:
-    """Remove the API key from this process and the per-user environment."""
+    """Delete the key file and any legacy ``ANTHROPIC_API_KEY`` copy."""
+    path = key_file_path(key_file, environ)
+    removed: list[str] = []
+    try:
+        path.unlink()
+        removed.append(f"key file {path}")
+    except FileNotFoundError:
+        pass
     env = os.environ if environ is None else environ
-    env.pop(ENV_API_KEY, None)
+    if env.pop(ENV_API_KEY, None) is not None:
+        removed.append(f"{ENV_API_KEY} (this session)")
     writer = persist if persist is not None else _default_persist()
     if writer is not None:
         writer(ENV_API_KEY, None)
-    return f"{ENV_API_KEY} removed."
+    if not removed:
+        return "No stored key was found."
+    return "Removed: " + ", ".join(removed) + "."

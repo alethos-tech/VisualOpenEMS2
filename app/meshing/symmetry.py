@@ -244,6 +244,34 @@ def check_ports(ports: Sequence[Any], boundary: Any) -> list[str]:
     return out
 
 
+def pin_to_planes(
+    boundary: Any,
+    original_start: Sequence[float],
+    original_stop: Sequence[float],
+    start: Sequence[float],
+    stop: Sequence[float],
+) -> tuple[list[float], list[float]]:
+    """Put back on each symmetry plane the box face that crossed it.
+
+    The run script shrinks the NF2FF box into the FDTD domain with a pad; on a
+    cut axis the domain starts at the plane, so the pad pushes the face that
+    belongs on the plane off it, :func:`nf2ff_faces` no longer sees it there
+    and nothing is mirrored - the quarter-model far field then comes from a
+    face cutting through the structure.  ``original_*`` is the box before the
+    shrink, ``start``/``stop`` after it; the result is the shrunk box with
+    every face that crossed a plane pinned onto that plane.
+    """
+    s, e = [float(v) for v in start], [float(v) for v in stop]
+    for ax, (_kind, plane) in planes(boundary).items():
+        i = AXES.index(ax)
+        if min(float(original_start[i]), float(original_stop[i])) <= plane + 1e-12:
+            if s[i] <= e[i]:
+                s[i] = plane
+            else:
+                e[i] = plane
+    return s, e
+
+
 def nf2ff_faces(boundary: Any, start: Sequence[float], stop: Sequence[float]):
     """Directions/mirror lists for an NF2FF box cut by the symmetry planes.
 

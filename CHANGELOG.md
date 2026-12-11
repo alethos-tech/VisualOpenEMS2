@@ -15,6 +15,25 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Added
 
+- **Native CST import (`.cst`, CST 2020 and later).** File → Import CST
+  Studio → *.cst project…* reads the project directly: the container is
+  unpacked, the modelling history gives units, frequency range, background,
+  boundaries, CST mesh settings, ports, parameter-driven translations,
+  materials and CST bricks, and the embedded STEP geometry is tessellated with
+  FreeCAD with its CST solid names restored. The result goes through the same
+  dialog and merge as an export package. A new tab, *Read from .cst*, lists
+  every value with its provenance: read, assumed (orange), missing from the
+  file (grey) or not taken over (red). Assumptions: CST 'open' boundaries
+  become PML_8, solids without a material become PEC, zero-thickness CST port
+  planes get a length of a quarter of the picked solid's depth (at most
+  0.5 mm) pointing into that solid, and ports become 2-D mode-solver ports
+  with the first one excited. The CST mesh density and mesh lines are not
+  stored in a `.cst` and are reported as such. Pre-2020 (OLE) files are
+  refused with a clear message.
+- FreeCAD is now also found in per-user installs
+  (`%LOCALAPPDATA%\Programs\FreeCAD*`) and any `Program Files\FreeCAD*`
+  version, when the configured path does not exist.
+
 - **Symmetry planes** in Simulation parameters (CST-style): per axis None,
   PEC (electric wall) or PMC (magnetic wall) at a chosen coordinate. The mesh
   build cuts the domain at the plane (the plane becomes the first grid line and
@@ -133,6 +152,36 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Fixed
 
+- **Field dumps in symmetry models were empty.** A dump plane lying on an
+  outer face of the domain (a symmetry wall, PEC/PMC or the PML edge) records
+  nothing there: openEMS returned zero field everywhere but the port's
+  excitation row (verified on a half WR-12 with a PMC wall: 14 of 1428 cells
+  on the wall, all 1428 one cell inside). The run script now moves such a
+  plane to the next grid line inward and clips every dump to the computed
+  domain (e.g. y −6..6 → 0..6 in a quarter model), and says so in the log
+  ("Field dump '…' adjusted: …") instead of warning that openEMS will disable
+  it. The project's dump definition is unchanged, so the same dump works in
+  the full model.
+- **Symmetry: the NF2FF box was never mirrored.** The run script shrinks the
+  box 1 drawing unit inside the FDTD domain; on a symmetry axis the domain
+  starts at the plane, so the face that belongs on the plane moved off it,
+  `nf2ff_faces` saw no face on the plane and mirrored nothing. The far field
+  of a half/quarter model then came from a box face cutting through the
+  structure: a W-band horn quarter model gave Dmax 9.0 dBi instead of
+  14.1 dBi and Prad / 10, with a flat-topped beam. `symmetry.pin_to_planes`
+  now puts the face back on the plane before the grid snap. The NF2FF
+  clearance check, which had never run (`name 'primitives' is not defined`),
+  now runs and unfolds a mirrored box across its planes before measuring it.
+- **NF2FF box placement rule.** The automatic box ('Fit NF2FF to Geometry',
+  auto mode) was capped at 0.8 × the air margin, which left only 0.2 × the air
+  margin to the PML — at W-band with the default λ/2 margin, one cell
+  (0.18 mm) after the grid snap. The fit now holds the box at least λ/10 off
+  the geometry and at least λ/4 (plus two cells of snap slack) inside the PML,
+  both at λ_min (`app/meshing/bounds.py`). The run checks the snapped box
+  against both clearances and reports `nf2ff_geometry_clearance` /
+  `nf2ff_pml_clearance` as findings in the run status, with the air margin
+  that would satisfy the rule. A manually edited box ('Edit box…') is never
+  changed; it only draws the warning.
 - **Window froze for minutes on the first 3D view.** Showing the Field
   Viewer or the 3D Design view, and converting field dumps after a run, ran
   `import vtk` on the GUI thread. That loads every VTK module (about 160
