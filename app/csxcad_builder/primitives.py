@@ -901,18 +901,43 @@ def pcb_bandpass_stub_primitives(
 
 
 
+def _wr62_rect_ports(a: float, b: float, length: float, excite: str) -> list[PortDef]:
+    """The two analytic rect_waveguide ports of the WR62 preset."""
+    return [
+        PortDef(
+            name="in", type="rect_waveguide",
+            start=[-length / 2.0, 0.0, 0.0],
+            stop=[-length / 2.0 + 2.0, a, b],
+            direction="x", excite_port=(excite == "in"),
+            wg_a=a, wg_b=b, wg_mode="TE10", mesh_dirs="xyz",
+        ),
+        PortDef(
+            name="out", type="rect_waveguide",
+            start=[length / 2.0, 0.0, 0.0],
+            stop=[length / 2.0 - 2.0, a, b],
+            direction="x", excite_port=(excite == "out"),
+            wg_a=a, wg_b=b, wg_mode="TE10", mesh_dirs="xyz",
+        ),
+    ]
+
+
 def wr62_waveguide_primitives(
     f0: float = 10.0e9,
     length: float = 100.0,
     excite: str = "in",
     extra: float = 20.0,
     wall: float = 2.0,
+    port_type: str = "rect_waveguide",
 ) -> tuple[Project, list[dict]]:
     """Straight WR62 rectangular waveguide with E/H/J field dumps.
 
     Port planes are ``length`` mm apart; the PEC walls extend ``extra`` mm
     beyond each port towards the x-PML. TE10 at ``f0`` (10 GHz by default);
     WR62 is 15.7988 x 7.8994 mm, f_c = 9.488 GHz.
+
+    ``port_type="waveguide"`` gives CST-style ports instead: each port face
+    covers the whole end of the guide, walls included, and the 2-D mode
+    solver finds the opening and its TE10 mode at run time.
     """
     a, b = 15.7988, 7.8994
     f_start, f_stop = 9.5e9, 11.5e9
@@ -941,22 +966,24 @@ def wr62_waveguide_primitives(
         end_criteria=1e-4, max_timesteps=200000,
         field_dumps_enabled=True, verbose=2,
     )
-    project.ports = [
-        PortDef(
-            name="in", type="rect_waveguide",
-            start=[-length / 2.0, 0.0, 0.0],
-            stop=[-length / 2.0 + 2.0, a, b],
-            direction="x", excite_port=(excite == "in"),
-            wg_a=a, wg_b=b, wg_mode="TE10", mesh_dirs="xyz",
-        ),
-        PortDef(
-            name="out", type="rect_waveguide",
-            start=[length / 2.0, 0.0, 0.0],
-            stop=[length / 2.0 - 2.0, a, b],
-            direction="x", excite_port=(excite == "out"),
-            wg_a=a, wg_b=b, wg_mode="TE10", mesh_dirs="xyz",
-        ),
-    ]
+    if port_type == "waveguide":
+        y0, y1 = -wall, a + wall
+        z0, z1 = -wall, b + wall
+        project.name = "wr62_waveguide_modeports"
+        project.ports = [
+            PortDef(
+                name=name, type="waveguide",
+                start=[x_port, y0, z0], stop=[x_port + step, y1, z1],
+                direction="x", excite_port=(excite == name),
+                mesh_dirs="xyz", options={"wg_mode_index": 1},
+            )
+            for name, x_port, step in (
+                ("in", -length / 2.0, 2.0),
+                ("out", length / 2.0, -2.0),
+            )
+        ]
+    else:
+        project.ports = _wr62_rect_ports(a, b, length, excite)
     dump_lo = [-length / 2.0, 0.0, 0.0]
     dump_hi = [length / 2.0, a, b]
     project.dumps = [

@@ -883,6 +883,28 @@ def main() -> int:
                     f"circ_waveguide port '{port.name}': 'reverse' is ignored "
                     "(its mode direction comes from the Direction field)"
                 )
+        elif port.type == "waveguide":
+            # CST-style port: a 2-D eigenmode solve of the port face (all the
+            # geometry is in CSX by now) writes the mode files openEMS feeds.
+            from app.simulation.wg_modes import add_mode_solver_port
+
+            b_start, b_stop = port.oriented(start, stop)
+            pobj = add_mode_solver_port(
+                FDTD,
+                CSX,
+                port,
+                idx,
+                b_start,
+                b_stop,
+                float(project.mesh.unit_to_meters()),
+                float(project.mesh.start_frequency),
+                float(project.mesh.stop_frequency),
+                WORK_DIR / "port_modes",
+                excite=1.0 if port.excite_port else 0.0,
+                symmetry=project.boundary,
+                **_excitation_kwargs(port),
+            )
+            port_objects.append((port, pobj))
         else:
             print("Unsupported port type:", port.type)
 
@@ -1197,6 +1219,7 @@ def main() -> int:
         ports=active_ports,
         max_grading=mesh.effective_max_grading_ratio(),
         coord_system=mesh.coord_system,
+        boundary=project.boundary,
     )
     for line in report_to_lines(report):
         try:
@@ -1311,9 +1334,21 @@ def main() -> int:
         # Dmax 2.1 / 78 deg to 3.3 dBi / 45 deg with center z=6.15). This is the
         # common stale-state bug after the old asymmetric "Fit". Snap to the box
         # centre — an off-centre reference is never wanted.
+        # Symmetry planes: the face on a plane is not recorded but mirrored
+        # (PEC/PMC image), and the far-field centre stays on the plane.
+        from app.meshing.symmetry import nf2ff_faces as _nf2ff_sym_faces
+
+        nf_start, nf_stop, _nf_dirs, _nf_mirror, _nf_sym_centre = _nf2ff_sym_faces(
+            project.boundary, nf_start, nf_stop
+        )
+        if any(_nf_mirror):
+            print(f"NF2FF symmetry: mirrored faces {_nf_mirror} (1 = PEC, 2 = PMC)")
         _box_center = nf2ff_box_center(nf_start, nf_stop)
+        for _i, _v in enumerate(_nf_sym_centre):
+            if _v is not None:
+                _box_center[_i] = _v
         _c = [float(x) for x in (getattr(project.nf2ff, "center", None) or [0.0, 0.0, 0.0])]
-        _off = nf2ff_center_offset(nf_start, nf_stop, _c)
+        _off = max(abs(_c[_i] - _box_center[_i]) for _i in range(3))
         if _off > 1e-6:
             print(
                 f"WARNING: NF2FF center {_c} != box center {_box_center} "
@@ -1328,7 +1363,7 @@ def main() -> int:
         # Our box is explicitly placed (usually interior): build it directly with
         # every face recorded and no mirroring.
         nf2ff_box = NF2FFBox(
-            CSX, "nf2ff", nf_start, nf_stop, directions=[True] * 6, mirror=[0] * 6
+            CSX, "nf2ff", nf_start, nf_stop, directions=_nf_dirs, mirror=_nf_mirror
         )
 
     # Keep the meshed CSX in the project folder: when the project is re-opened
@@ -1553,6 +1588,17 @@ def main() -> int:
             # from openEMS' CalcPort.  It avoids the waveguide/lumped U-I
             # normalization mismatch of the raw probe DFT fallback.
             pin_ports = nf.accepted_power_from_ports(port_objects, freqs, f_eval)
+            # Symmetry planes: the ports carry 1/2 (1/4, 1/8) of the full
+            # structure's power while the mirrored far field is the full one.
+            from app.meshing.symmetry import power_fraction as _sym_fraction
+
+            _frac = _sym_fraction(project.boundary)
+            if pin_ports is not None and _frac < 1.0:
+                pin_ports = [float(v) / _frac for v in pin_ports]
+                print(
+                    f"NF2FF symmetry: port power scaled by {1.0 / _frac:g} to the "
+                    "full structure", flush=True
+                )
             if pin_ports is not None:
                 print("NF2FF accepted power P_acc from CalcPort:", pin_ports, flush=True)
             result = nf.compute_and_export(

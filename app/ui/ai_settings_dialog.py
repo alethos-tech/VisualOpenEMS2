@@ -29,6 +29,7 @@ from app.ai.backend import (
     describe_error,
     resolve_model,
 )
+from app.ai.credentials import credential_source, forget_api_key, save_api_key
 from app.settings import AppSettings
 from app.ui.tab_help import show_tab_help
 
@@ -61,10 +62,36 @@ class AiSettingsDialog(QDialog):
             "but does not ask a language model and sends nothing.\n"
             "Claude sends the prompt shown in 'What the AI sees…' to the "
             "Anthropic API. Claude gets no tools: it cannot read files or run "
-            "commands on this computer.\nSign in with 'ant auth login' or set "
-            "ANTHROPIC_API_KEY; no key is stored in these settings."
+            "commands on this computer.\nPaste an API key below (Save key) or "
+            "sign in with 'ant auth login'; no key is stored in these settings."
         )
         form.addRow("Provider", self.cmb_provider)
+
+        # API key: handed to the SDK through ANTHROPIC_API_KEY (this process
+        # and the Windows user environment), never into app_settings.json.
+        self.ed_api_key = QLineEdit()
+        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_api_key.setPlaceholderText("sk-ant-…  (paste, then Save key)")
+        self.ed_api_key.setToolTip(
+            "Anthropic API key from console.anthropic.com → API keys.\n"
+            "Save key sets ANTHROPIC_API_KEY for this session at once and in "
+            "your Windows user environment for later sessions. It is not "
+            "written to the VisualopenEMS settings file."
+        )
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.ed_api_key, 1)
+        self.btn_save_key = QPushButton("Save key")
+        self.btn_save_key.clicked.connect(self._save_key)
+        key_row.addWidget(self.btn_save_key)
+        self.btn_forget_key = QPushButton("Remove")
+        self.btn_forget_key.setToolTip("Remove ANTHROPIC_API_KEY again")
+        self.btn_forget_key.clicked.connect(self._forget_key)
+        key_row.addWidget(self.btn_forget_key)
+        form.addRow("Claude API key", key_row)
+        self.lbl_credentials = QLabel()
+        self.lbl_credentials.setWordWrap(True)
+        form.addRow("Credentials", self.lbl_credentials)
+        self._refresh_credentials()
 
         self.ed_model = QLineEdit(str(settings.ai_model or ""))
         self.ed_model.setPlaceholderText(
@@ -198,6 +225,47 @@ class AiSettingsDialog(QDialog):
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def _refresh_credentials(self) -> None:
+        source = credential_source()
+        if source:
+            self.lbl_credentials.setText(f"✔ Claude will use: {source}")
+            self.lbl_credentials.setStyleSheet("color: #2e7d32;")
+        else:
+            self.lbl_credentials.setText(
+                "✖ No credentials found: paste an API key above and click "
+                "Save key, or run 'ant auth login'."
+            )
+            self.lbl_credentials.setStyleSheet("color: #c62828;")
+
+    def _save_key(self) -> None:
+        try:
+            message = save_api_key(self.ed_api_key.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Claude API key", str(exc))
+            return
+        except OSError as exc:
+            # The key is set for this session; only the persistence failed.
+            message = f"Key set for this session only (could not save it: {exc})."
+        self.ed_api_key.clear()
+        # Choosing a key means the user wants Claude, not offline mode.
+        index = self.cmb_provider.findData("claude")
+        if index >= 0:
+            self.cmb_provider.setCurrentIndex(index)
+        self._refresh_credentials()
+        QMessageBox.information(
+            self, "Claude API key",
+            message + "\n\nProvider set to Claude. Click Test Claude to check, "
+            "then Save.",
+        )
+
+    def _forget_key(self) -> None:
+        try:
+            message = forget_api_key()
+        except OSError as exc:
+            message = f"Removed for this session (registry: {exc})."
+        self._refresh_credentials()
+        QMessageBox.information(self, "Claude API key", message)
 
     def _add_knowledge_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(
