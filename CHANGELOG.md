@@ -11,6 +11,20 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 `MAJOR.MINOR.PATCH` follows SemVer strictly (`MAJOR` for breaking changes,
 `MINOR` for features, `PATCH` for fixes).
 
+## [0.24.2] - 2026-12-12
+
+### Changed
+
+- **Mesh colours moved into Viewer colours and renamed Mesh-Viewer.** The
+  *Mesh colours* tab was removed from *Viewer settings…* and now lives as the
+  **Mesh-Viewer…** entry under *Settings → Viewer settings → Viewer colours*.
+- The Mesh-Viewer page contains the 2D Mesh Viewer overlay colours
+  (grid/domain/NF2FF/ports/critical cells), the critical-cell threshold and the
+  3D Design mesh-plane colour/opacity. The 3D Design mesh-plane opacity is now
+  persisted in `app_settings.json` (`design_mesh_opacity`).
+- The Viewer settings dialog now has four tabs: *Viewer*, *Colour*,
+  *Colour bar* and *Mouse*.
+
 ## [0.24.1] - 2026-12-12
 
 ### Changed

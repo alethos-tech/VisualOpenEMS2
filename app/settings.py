@@ -64,8 +64,10 @@ class AppSettings:
     project_panel_visible: bool = True
     #: Mesh Viewer overlay colours: grid/domain/nf2ff/port/port_inactive/critical
     mesh_viewer_colors: dict = field(default_factory=dict)
-    #: 3D Design mesh section-plane colour (Viewer settings → Mesh colours)
+    #: 3D Design mesh section-plane colour (Viewer colours → Mesh-Viewer)
     design_mesh_color: str = "#ffffff"
+    #: 3D Design mesh section-plane grid opacity (0..1)
+    design_mesh_opacity: float = 0.25
     #: critical-cell visibility threshold (runtime penalty 1/10/100x)
     mesh_critical_min_penalty: float = 1.0
 

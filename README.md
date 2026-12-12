@@ -962,21 +962,21 @@ azimuth; the data comes from the `nf2ff.json` of the last run.*
 - **Streamlines** — field lines traced through the volume and drawn as tubes,
   coloured from a seed plane through the centre; enabled when the dump carries
   the `field` vector array
-- **Viewer settings** (tabs: *Viewer*, *Colour*, *Colour bar*, *Mesh colours*,
-  *Mouse*) — layout (B/C), playback (fps, Loop, Auto-play), standard view,
-  vector-arrow default, the colour scale (map, reverse, colour steps), the
-  colour bar (position, width, height, font, label size) and its title
-  (left/right, x/y, text size, rotation), Mesh Viewer overlays and 3D mouse
-  navigation, with live preview under *Settings → Viewer settings…*; a
-  **Preview** button applies changes without saving, **Cancel** restores them;
-  remembered across sessions
+- **Viewer settings** (tabs: *Viewer*, *Colour*, *Colour bar*, *Mouse*) —
+  layout (B/C), playback (fps, Loop, Auto-play), standard view, vector-arrow
+  default, the colour scale (map, reverse, colour steps), the colour bar
+  (position, width, height, font, label size) and its title (left/right, x/y,
+  text size, rotation) and 3D mouse navigation, with live preview under
+  *Settings → Viewer settings…*; a **Preview** button applies changes without
+  saving, **Cancel** restores them; remembered across sessions
 - **Viewer colours** under *Settings → Viewer settings → Viewer colours* — a
   submenu with separate entries for the VTK Field Viewer, 3D Design and
-  Antenna Pattern 3D. Each page has colours (background, axes,
-  geometry/overlays, selection, colour-bar text and orientation markers),
-  **opacity** and **transparency** values, live preview, per-tab reset and
-  pop-out mirroring; the 2D Mesh Viewer colours stay in
-  *Viewer settings… → Mesh colours*
+  Antenna Pattern 3D, plus **Mesh-Viewer**. Each page has colours (background,
+  axes, geometry/overlays, selection, colour-bar text and orientation
+  markers), **opacity** and **transparency** values, live preview, per-tab
+  reset and pop-out mirroring. The **Mesh-Viewer** page holds the 2D Mesh
+  Viewer overlays, critical-cell threshold and the 3D Design mesh-plane
+  colour/opacity.
 - **Series playback** over the time or frequency steps, with an arrow-motion
   readout per step
 - **Export** — VTK rectilinear grids (`.vtr`) plus a ParaView collection

@@ -157,7 +157,12 @@ Tips
   • Imported solids that form an axis-aligned box become openEMS boxes (exact metal
     edges); every other shape stays an STL polyhedron (PolyhedronReader).
 """,
-    "Mesh Viewer": """MESH VIEWER — slices, cell sizes, 3D export
+    "Mesh Viewer": """MESH VIEWER - slices, cell sizes, 3D export
+
+Colours / threshold
+  - Settings → Viewer settings → Viewer colours → Mesh-Viewer… edits the
+    grid/domain/NF2FF/port/critical overlay colours, the critical-cell
+    threshold and the 3D Design mesh-plane colour/opacity.
 
 Views (tabs inside the plot area)
   • XY / XZ / YZ — 2D slice with mesh grid, primitive AABBs, ports, NF2FF box.

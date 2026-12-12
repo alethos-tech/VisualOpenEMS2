@@ -172,6 +172,7 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _find(colours_menu, "Field Viewer\u2026") is not None
     assert _find(colours_menu, "3D Design\u2026") is not None
     assert _find(colours_menu, "3D Antenna Pattern\u2026") is not None
+    assert _find(colours_menu, "Mesh-Viewer\u2026") is not None
     assert _find(_menu("AI"), "AI settings\u2026") is not None
     assert _find(_menu("AI"), "Undo AI change") is not None
     assert "prompt / datasheet" in w._ai_panel.btn_create_project.text()

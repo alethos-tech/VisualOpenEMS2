@@ -964,6 +964,9 @@ class MainWindow(QMainWindow):
         self.design_viewer.set_mesh_color(
             str(getattr(self.settings, "design_mesh_color", "#ffffff"))
         )
+        self.design_viewer.set_mesh_opacity(
+            float(getattr(self.settings, "design_mesh_opacity", 0.25) or 0.25)
+        )
         self.design_viewer.set_mouse_options(
             getattr(self.settings, "field_viewer_mouse", None)
         )
@@ -2217,6 +2220,12 @@ class MainWindow(QMainWindow):
                 "3D Antenna Pattern\u2026",
                 "antenna",
                 "Background, surface, grid and transparency of the VTK antenna pattern.",
+            ),
+            (
+                "Mesh-Viewer\u2026",
+                "mesh",
+                "Mesh Viewer overlay colours, critical threshold and the 3D "
+                "Design mesh-plane colour/opacity.",
             ),
         ):
             add_action(
@@ -12413,11 +12422,63 @@ class MainWindow(QMainWindow):
                     viewer.set_colors(palette)
                 except Exception as exc:  # noqa: BLE001 - never block on a colour
                     print(f"apply {name} viewer colours failed: {exc}")
+        mesh = dict((values or {}).get("mesh") or {})
+        if mesh:
+            mesh_colors = dict(mesh.get("colors") or {})
+            self.mesh_viewer.blockSignals(True)
+            try:
+                self.mesh_viewer.set_colors(mesh_colors)
+                self.mesh_viewer.set_critical_threshold(
+                    float(mesh.get("critical_threshold", 1.0))
+                )
+            except Exception as exc:  # noqa: BLE001
+                print("apply Mesh Viewer colours failed:", exc)
+            finally:
+                self.mesh_viewer.blockSignals(False)
+            try:
+                self._sync_critical_menu()
+            except Exception:  # noqa: BLE001 - menu sync is optional
+                pass
+            design_color = str(mesh.get("design_mesh_color") or "#ffffff")
+            try:
+                design_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(mesh.get("design_mesh_opacity", 25.0)) / 100.0,
+                    ),
+                )
+            except (TypeError, ValueError):
+                design_opacity = 0.25
+            for viewer in targets.get("design", []):
+                try:
+                    viewer.set_mesh_color(design_color)
+                    viewer.set_mesh_opacity(design_opacity)
+                except Exception as exc:  # noqa: BLE001
+                    print("apply 3D Design mesh plane failed:", exc)
         if not persist:
             return
         self.settings.field_viewer_colors = dict(values.get("field") or {})
         self.settings.design_viewer_colors = dict(values.get("design") or {})
         self.settings.antenna_vtk_colors = dict(values.get("antenna") or {})
+        if mesh:
+            self.settings.mesh_viewer_colors = dict(mesh.get("colors") or {})
+            self.settings.mesh_critical_min_penalty = float(
+                mesh.get("critical_threshold", 1.0)
+            )
+            self.settings.design_mesh_color = str(
+                mesh.get("design_mesh_color") or "#ffffff"
+            )
+            try:
+                self.settings.design_mesh_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(mesh.get("design_mesh_opacity", 25.0)) / 100.0,
+                    ),
+                )
+            except (TypeError, ValueError):
+                self.settings.design_mesh_opacity = 0.25
         self.settings.save()
 
     def _on_viewer_colors(self, start_tab: str = "field") -> None:
@@ -12428,12 +12489,22 @@ class MainWindow(QMainWindow):
             "field": self.vtk_viewer.colors(),
             "design": self.design_viewer.colors(),
             "antenna": self.antenna_viewer.colors(),
+            "mesh": {
+                "colors": self.mesh_viewer.colors(),
+                "critical_threshold": self.mesh_viewer.critical_threshold(),
+                "design_mesh_color": self.design_viewer.mesh_color(),
+                "design_mesh_opacity": self.design_viewer.mesh_opacity() * 100.0,
+            },
         }
         dlg = ViewerColorsDialog(
             self,
             field_colors=snapshot["field"],
             design_colors=snapshot["design"],
             antenna_colors=snapshot["antenna"],
+            mesh_colors=snapshot["mesh"]["colors"],
+            critical_threshold=snapshot["mesh"]["critical_threshold"],
+            design_mesh_color=snapshot["mesh"]["design_mesh_color"],
+            design_mesh_opacity=snapshot["mesh"]["design_mesh_opacity"],
             start_tab=start_tab,
             on_preview=lambda values: self._apply_viewer_color_schemes(values),
             on_restore=lambda: self._apply_viewer_color_schemes(snapshot),
@@ -12481,18 +12552,15 @@ class MainWindow(QMainWindow):
         colour_layout = QVBoxLayout(tab_colour)
         tab_bar = QWidget()
         bar_layout = QVBoxLayout(tab_bar)
-        tab_mesh = QWidget()
-        mesh_color_layout = QVBoxLayout(tab_mesh)
         tab_mouse = QWidget()
         mouse_layout = QVBoxLayout(tab_mouse)
         tabs.addTab(tab_viewer, "Viewer")
         tabs.addTab(tab_colour, "Colour")
         tabs.addTab(tab_bar, "Colour bar")
-        tabs.addTab(tab_mesh, "Mesh colours")
         tabs.addTab(tab_mouse, "Mouse")
         try:
             tabs.setCurrentIndex(
-                max(0, min(4, int(getattr(self.settings, "viewer_settings_tab", 0))))
+                max(0, min(3, int(getattr(self.settings, "viewer_settings_tab", 0))))
             )
         except (TypeError, ValueError):
             tabs.setCurrentIndex(0)
@@ -12750,98 +12818,6 @@ class MainWindow(QMainWindow):
         tform.addRow("Rotation", spn_title_rot)
         bar_layout.addWidget(grp_title)
 
-        # --- Mesh Viewer overlay colours + critical-cell threshold ----------
-        from app.ui.mesh_viewer import CRITICAL_PENALTY_STEPS, DEFAULT_MESH_COLORS
-
-        grp_mesh = QGroupBox("Mesh Viewer overlays")
-        mform = QFormLayout(grp_mesh)
-        mesh_colors = dict(DEFAULT_MESH_COLORS)
-        mesh_colors.update(self.mesh_viewer.colors())
-
-        def _color_button(key: str, label: str, tip: str) -> QPushButton:
-            btn = QPushButton()
-
-            def _paint() -> None:
-                color = QColor(mesh_colors.get(key, "#000000"))
-                btn.setText(color.name())
-                btn.setStyleSheet(
-                    f"background-color:{color.name()}; "
-                    f"color:{'white' if color.lightness() < 128 else 'black'};"
-                )
-
-            def _choose() -> None:
-                color = QColorDialog.getColor(QColor(mesh_colors.get(key, "#000000")), dlg, label)
-                if color.isValid():
-                    mesh_colors[key] = color.name()
-                    _paint()
-
-            btn.setToolTip(tip)
-            btn.clicked.connect(_choose)
-            _paint()
-            mform.addRow(label, btn)
-            return btn
-
-        _color_button("grid", "Mesh grid", "Colour of the mesh grid lines.")
-        _color_button("domain", "Domain frame", "Colour of the dashed FDTD domain outline.")
-        _color_button("nf2ff", "NF2FF frame", "Colour of the NF2FF integration box.")
-        _color_button("port", "Ports (active)", "Colour of active ports.")
-        _color_button("port_inactive", "Ports (inactive)", "Colour of switched-off ports.")
-        _color_button(
-            "critical",
-            "Critical cells",
-            "Base colour of critical cells. The fill gets stronger at 10x/100x runtime penalty.",
-        )
-        cmb_penalty = QComboBox()
-        for value in CRITICAL_PENALTY_STEPS:
-            label = "1x (all)" if value == 1.0 else f"{value:g}x"
-            cmb_penalty.addItem(label, value)
-        idx_pen = cmb_penalty.findData(self.mesh_viewer.critical_threshold())
-        cmb_penalty.setCurrentIndex(idx_pen if idx_pen >= 0 else 0)
-        cmb_penalty.setToolTip(
-            "Hide critical cells below this runtime penalty.\n"
-            "Fine steps from 1x to 10x, then coarser to 100x."
-        )
-        mform.addRow("Critical threshold", cmb_penalty)
-        mesh_color_layout.addWidget(grp_mesh)
-
-        # --- 3D Design mesh section-plane colour (default white) -----------
-        grp_design = QGroupBox("3D Design mesh plane")
-        dform = QFormLayout(grp_design)
-        design_color = {
-            "value": QColor(
-                str(getattr(self.settings, "design_mesh_color", "#ffffff"))
-            )
-        }
-        if not design_color["value"].isValid():
-            design_color["value"] = QColor("#ffffff")
-        btn_design_color = QPushButton()
-
-        def _paint_design_color() -> None:
-            color = design_color["value"]
-            btn_design_color.setText(color.name())
-            btn_design_color.setStyleSheet(
-                f"background-color:{color.name()}; "
-                f"color:{'white' if color.lightness() < 128 else 'black'};"
-            )
-
-        def _choose_design_color() -> None:
-            color = QColorDialog.getColor(
-                design_color["value"], dlg, "3D mesh plane"
-            )
-            if color.isValid():
-                design_color["value"] = color
-                _paint_design_color()
-
-        btn_design_color.setToolTip(
-            "Colour of the mesh grid on the 3D Design section plane.\n"
-            "Default: white."
-        )
-        btn_design_color.clicked.connect(_choose_design_color)
-        _paint_design_color()
-        dform.addRow("Mesh grid colour", btn_design_color)
-        mesh_color_layout.addWidget(grp_design)
-        mesh_color_layout.addStretch(1)
-
         # --- 3D mouse navigation (Field Viewer + 3D Design) ----------------
         mouse_opts = self.vtk_viewer.mouse_options()
         grp_mouse = QGroupBox("3D mouse navigation")
@@ -12922,9 +12898,6 @@ class MainWindow(QMainWindow):
             "color_bar": self.vtk_viewer.color_bar_options(),
             "layout": self.vtk_viewer.layout_mode(),
             "mouse": self.vtk_viewer.mouse_options(),
-            "mesh_colors": self.mesh_viewer.colors(),
-            "design_mesh_color": self.design_viewer.mesh_color(),
-            "critical_threshold": self.mesh_viewer.critical_threshold(),
         }
 
         def _collect_options() -> dict:
@@ -12967,11 +12940,6 @@ class MainWindow(QMainWindow):
                     "swap_buttons": bool(chk_swap_buttons.isChecked()),
                     "right_button_pan": bool(chk_right_pan.isChecked()),
                 },
-                "mesh_colors": dict(mesh_colors),
-                "design_mesh_color": design_color["value"].name(),
-                "critical_threshold": float(
-                    cmb_penalty.currentData() or 1.0
-                ),
             }
 
         def _confirm_discard() -> bool:
@@ -13018,10 +12986,6 @@ class MainWindow(QMainWindow):
                 target.set_color_bar_options(dict(opts["color_bar"]))
                 target.set_layout_mode(str(opts["layout"]))
                 target.set_mouse_options(dict(opts["mouse"]))
-            self.mesh_viewer.set_colors(dict(opts["mesh_colors"]))
-            self.mesh_viewer.set_critical_threshold(
-                float(opts["critical_threshold"])
-            )
             design_viewer = getattr(self, "design_viewer", None)
             design_targets = [design_viewer]
             pop = getattr(design_viewer, "_popout_win", None)
@@ -13029,7 +12993,6 @@ class MainWindow(QMainWindow):
                 design_targets.append(pop.viewer)
             for target in design_targets:
                 if target is not None:
-                    target.set_mesh_color(str(opts["design_mesh_color"]))
                     target.set_mouse_options(dict(opts["mouse"]))
             if not persist:
                 return
@@ -13043,11 +13006,6 @@ class MainWindow(QMainWindow):
             self.settings.field_viewer_color_bar = dict(opts["color_bar"])
             self.settings.field_viewer_layout = str(opts["layout"])
             self.settings.field_viewer_mouse = dict(opts["mouse"])
-            self.settings.mesh_viewer_colors = dict(opts["mesh_colors"])
-            self.settings.design_mesh_color = str(opts["design_mesh_color"])
-            self.settings.mesh_critical_min_penalty = float(
-                opts["critical_threshold"]
-            )
             self.settings.save()
 
         bb = QDialogButtonBox(
@@ -13095,8 +13053,7 @@ class MainWindow(QMainWindow):
             f", {color_scale['steps']} step(s); title="
             f"{'left' if title_options['left'] else 'top'}"
             f", {title_options['size']} pt; bar={bar_options['font']}"
-            f" {bar_options['font_size']} pt; layout={options['layout']}; "
-            f"3D mesh={options['design_mesh_color']})"
+            f" {bar_options['font_size']} pt; layout={options['layout']})"
         )
 
     def _log_engine_hint(self) -> None:

@@ -407,6 +407,12 @@ def main() -> int:
             "surface_opacity": 90.0,
             "wireframe_transparency": 50.0,
         },
+        "mesh": {
+            "colors": {"grid": "#010203", "critical": "#040506"},
+            "critical_threshold": 10.0,
+            "design_mesh_color": "#abcdef",
+            "design_mesh_opacity": 40.0,
+        },
     }
     win._apply_viewer_color_schemes(custom, persist=True)
     assert win.vtk_viewer.colors()["background"] == "#112233"
@@ -419,23 +425,49 @@ def main() -> int:
     assert win.design_viewer.sld_geom.value() == 66
     assert win.antenna_viewer.colors()["peak"] == "#aabbcc"
     assert win.antenna_viewer.colors()["surface_opacity"] == 90.0
+    assert win.mesh_viewer.colors()["grid"] == "#010203"
+    assert win.mesh_viewer.critical_threshold() == 10.0
+    assert win.design_viewer.mesh_color() == "#abcdef"
+    assert abs(win.design_viewer.mesh_opacity() - 0.40) < 1e-9
     assert win.settings.field_viewer_colors == custom["field"]
     assert win.settings.design_viewer_colors == custom["design"]
     assert win.settings.antenna_vtk_colors == custom["antenna"]
+    assert win.settings.mesh_viewer_colors == custom["mesh"]["colors"]
+    assert win.settings.mesh_critical_min_penalty == 10.0
+    assert win.settings.design_mesh_color == "#abcdef"
+    assert abs(win.settings.design_mesh_opacity - 0.40) < 1e-9
     dlg = ViewerColorsDialog(
         win,
         field_colors=win.vtk_viewer.colors(),
         design_colors=win.design_viewer.colors(),
         antenna_colors=win.antenna_viewer.colors(),
+        mesh_colors=win.mesh_viewer.colors(),
+        critical_threshold=win.mesh_viewer.critical_threshold(),
+        design_mesh_color=win.design_viewer.mesh_color(),
+        design_mesh_opacity=win.design_viewer.mesh_opacity() * 100.0,
     )
     assert dlg.windowTitle() == "Viewer colours"
     assert dlg.values()["field"]["background"] == "#112233"
     assert dlg.values()["field"]["geometry_opacity"] == 33.0
     assert dlg.values()["design"]["overlay_transparency"] == 20.0
     assert dlg.values()["antenna"]["wireframe_transparency"] == 50.0
+    assert dlg.values()["mesh"]["colors"]["grid"] == "#010203"
+    assert dlg.values()["mesh"]["critical_threshold"] == 10.0
+    assert dlg.values()["mesh"]["design_mesh_opacity"] == 40.0
     dlg.close()
     win._apply_viewer_color_schemes(
-        {"field": {}, "design": {}, "antenna": {}}, persist=True
+        {
+            "field": {},
+            "design": {},
+            "antenna": {},
+            "mesh": {
+                "colors": {},
+                "critical_threshold": 1.0,
+                "design_mesh_color": "#ffffff",
+                "design_mesh_opacity": 25.0,
+            },
+        },
+        persist=True,
     )
     assert win.vtk_viewer.colors()["background"] == DEFAULT_FIELD_COLORS["background"]
     assert win.design_viewer.colors()["background"] == DEFAULT_DESIGN_COLORS["background"]
