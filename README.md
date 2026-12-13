@@ -884,8 +884,8 @@ cited read-only knowledge search.
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Window state is remembered across sessions: geometry (including maximised state), splitter sizes, Project/Geometry and log-panel visibility, the last active tab, and the size/position of the General Settings, Viewer settings, Viewer colours and
-Display dialogs.
+Window state is remembered across sessions: geometry (including maximised state), splitter sizes, Project/Geometry and log-panel visibility, the last active tab, and the size/position of the General Settings, Field Viewer settings and Display
+dialogs.
 
 ### Keyboard Shortcuts
 
@@ -949,7 +949,7 @@ azimuth; the data comes from the `nf2ff.json` of the last run.*
   and *Vectors* sections; a compact action bar on top and the playback bar at
   the bottom. Slice/iso controls appear only for those representations.
 - **Field indicator** in the page header, e.g. `Field Viewer (J_tee [A/m²])`
-- **Layout modes** in *Viewer settings*: **B** = docked display panel,
+- **Layout modes** in *Field Viewer settings → Viewer*: **B** = docked display panel,
   **C** = minimal UI with a `Display…` popup, leaving the full width to the viewer
 - **Export ▾** menu with per-step series and step-stride options
 - **Slices and iso-surfaces** of the field dumps, per-axis navigation
@@ -962,16 +962,17 @@ azimuth; the data comes from the `nf2ff.json` of the last run.*
 - **Streamlines** — field lines traced through the volume and drawn as tubes,
   coloured from a seed plane through the centre; enabled when the dump carries
   the `field` vector array
-- **Viewer settings** (tabs: *Viewer*, *Colour*, *Colour bar*, *Mouse*) —
-  layout (B/C), playback (fps, Loop, Auto-play), standard view, vector-arrow
-  default, the colour scale (map, reverse, colour steps), the colour bar
-  (position, width, height, font, label size) and its title (left/right, x/y,
-  text size, rotation) and 3D mouse navigation, with live preview under
-  *Settings → Viewer settings…*; a **Preview** button applies changes without
-  saving, **Cancel** restores them; remembered across sessions
-- **Viewer colours** under *Settings → Viewer settings → Viewer colours* — a
-  submenu with separate entries for the VTK Field Viewer, 3D Design and
-  Antenna Pattern 3D, plus **Mesh-Viewer**. Each page has colours (background,
+- **Field Viewer settings** under *Settings → Viewer settings → Field
+  Viewer…* (tabs: *Colours*, *Viewer*, *Colour Scale*, *Mouse*) —
+  colours/opacity, layout (B/C), playback (fps, Loop, Auto-play), standard
+  view, vector-arrow default, the colour scale (map, reverse, colour steps),
+  the colour bar (position, width, height, font, label size) and its title
+  (left/right, x/y, text size, rotation) and 3D mouse navigation, with live
+  preview; **Preview** applies changes without saving, **Cancel** restores
+  them; remembered across sessions
+- **Viewer colours** under *Settings → Viewer settings* — separate entries for
+  the VTK Field Viewer, 3D Design and Antenna Pattern 3D, plus
+  **Mesh-Viewer**. Each entry opens its own dialog with colours (background,
   axes, geometry/overlays, selection, colour-bar text and orientation
   markers), **opacity** and **transparency** values, live preview, per-tab
   reset and pop-out mirroring. The **Mesh-Viewer** page holds the 2D Mesh

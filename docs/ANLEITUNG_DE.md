@@ -107,7 +107,7 @@ Interpreter überschreiben.
 `Mesh` (`Build CSX + Mesh + Validate` = **Strg+M**), `Simulation` (`Run Simulation` = **Ctrl+R**, Script,
 S-Params Viewer, Antenna Pattern Viewer / Pop-out Antenna Graph),
 `View` (Tabs, Log Panel = **Ctrl+L**, Project / Geometry Panel = **Ctrl+B**),
-`Settings` (General Settings…, Simulation engine…, Viewer settings → Viewer settings… / Viewer colours → Field Viewer / 3D Design / 3D Antenna Pattern / Mesh-Viewer, MCP),
+`Settings` (General Settings…, Simulation engine…, Viewer settings → Field Viewer / 3D Design / 3D Antenna Pattern / Mesh-Viewer, MCP),
 `Help` (Help = **F1**, **Documentation & tutorials…** lädt die separaten
 Doku-/Tutorial-ZIPs SHA-256-geprüft neben die EXE, ANLEITUNG, README, About).
 
@@ -679,12 +679,31 @@ Ausführliche Beschreibung: **F1 → „Waveguide Port Gaps"** (auch Help →
 > rohe `start and stop may not be identical in excitation direction`-Exception
 > zu zeigen.
 
+**S-param-Bezug.** Jeder Port hat im Dialog das Feld **S-param reference**:
+
+- **Auto** (Standard) — openEMS' eigener Bezug: Bei `lumped` und `curve` ist
+  das die Port-Resistanz; bei `msl`, `coaxial`, `stripline` und `cpw` die aus
+  der Geometrie extrahierte Leitungsimpedanz, bei Wellenleiterports die
+  analytische Wellenimpedanz (`CalcPort` ohne `ref_impedance`).
+- **Port resistance** — erzwingt R bzw. `Feed_R` als Bezug.
+- **Fixed value** — normiert auf den eingetragenen Wert, z. B. 50 Ω.
+
+Intern rufen **Port resistance** und **Fixed value**
+`CalcPort(ref_impedance=...)` auf; **Auto** lässt das Argument weg, damit
+openEMS seine eigene `Z_ref` behält. Der Touchstone-Header (`z0`) und
+`sparams.json` übernehmen den Bezug des angeregten Ports. Wenn mehrere Ports
+unterschiedliche Bezüge haben, für eine gemeinsame Touchstone-Datei auf allen
+Ports **Fixed value** wählen.
+
 **MSL-Ports (Mikrostreifenleitung).** Typ `msl` statt `lumped` wählen. Die
 **Linienrichtung** läuft entlang der Leiterbahn, die **Substratrichtung**
 geht durch das Substrat (normalerweise `z`). Ein MSL-Port ist eine Meßebene
 und kein Abschluss: Er schließt die Leitung mit seiner Resistanz ab
-(`Feed_R`, normalerweise 50 Ω), und die S-Parameter werden auf diese
-Resistanz bezogen. Ohne diesen Abschluss endet die Leitung offen im
+(`Feed_R`, normalerweise 50 Ω). Die S-Parameter werden standardmäßig auf die
+von openEMS extrahierte Leitungsimpedanz bezogen, nicht auf `Feed_R` — das
+entspricht dem openEMS-`CalcPort`-Standard. Über **S-param reference** lässt
+sich pro Port stattdessen *Port resistance* (`Feed_R`) oder ein fester Wert
+(z. B. 50 Ω) wählen. Ohne diesen Abschluss endet die Leitung offen im
 Freiraum; fast die gesamte Welle wird reflektiert, und S11/S21 werden
 unphysikalisch (S11 ≈ 0 dB).
 
@@ -697,8 +716,9 @@ unphysikalisch (S11 ≈ 0 dB).
 Dielektrikumsmaterial werden im Dialog gewählt; leeres Dielektrikum bedeutet
 Luft. Der Port erzeugt Innenleiter, Außenleiter und Dielektrikum **selbst** —
 diese Geometrie nicht zusätzlich als Primitive zeichnen. Die S-Parameter
-werden auf die aus der Geometrie extrahierte Leitungsimpedanz bezogen, nicht
-auf einen festen 50-Ω-Wert. Das Mesh sollte `r_i`, `r_o` und `r_os` auflösen
+werden im Auto-Modus auf die aus der Geometrie extrahierte Leitungsimpedanz
+bezogen, nicht auf einen festen 50-Ω-Wert; **S-param reference** kann das pro
+Port überschreiben. Das Mesh sollte `r_i`, `r_o` und `r_os` auflösen
 — die Port-Ausrichtung legt dafür automatisch Gitterlinien an; bei sehr
 grober Auflösung trotzdem `min_cellsize` prüfen. Koaxialports benötigen
 openEMS 0.37; mit 0.36 blockiert der Run mit einer klaren Meldung.
@@ -713,7 +733,8 @@ Schlitze; die Normale muss in Start/Stop null sein (`CPW gap` = Schlitzbreite).
 Beide Ports erzeugen nur den Mittelleiter — Ground-Ebenen bzw. Substrat
 zeichnet man wie in der realen Struktur selbst. Der **Curve-Port** ist ein
 1-D-Port auf einer Mesh-Kante; seine Richtung folgt aus Start/Stop, die
-Resistanz ist die Referenz. Alle drei benötigen openEMS 0.37.
+Resistanz ist der Auto-Bezug (über **S-param reference** änderbar). Alle drei
+benötigen openEMS 0.37.
 
 **Alternativ (FreeCAD):** Ports als `PORT_*`-Punkte im FCStd markieren — dann erscheinen sie beim Import automatisch.  
 → **[docs/FREECAD_PORTS_DE.md](FREECAD_PORTS_DE.md)**
@@ -1258,7 +1279,7 @@ bzw. nachdem der Solver gelaufen ist:
 
 **|Et| im Substrat, Schnitt aus dem Felddump Et_substrate (2,45-GHz-Beispiel).** Zwei Maxima links und rechts der Mitte, dazwischen die Moden-Null. Die Achsen stehen in Metern, die Farbskala in V/m. Solche Schnitte schreibt das Postprocessing als PNG neben den Dump (`work/<projekt>/fields/`). Die interaktive Ansicht bietet der Tab **Field Viewer**: Schnittflächen und Iso-Flächen, Vektorpfeile („Vectors") für die Feldrichtung, Serien-Playback über die Zeit- oder Frequenzschritte, Export als VTK-Serie inklusive ParaView-Collection (`<dump>.pvd`) und als MP4/GIF.
 
-Aufbau: oben die Aktionsleiste (`Open`, `Export ▾`, `Video`, `Pop out`, `Reset view`), links das einklappbare Display-Panel mit **Data**, **Slice / Iso**, **Colour** und **Vectors**, unten die Playback-Leiste. Der Slice-/Iso-Block erscheint nur bei den passenden Darstellungen; die Export-Details (per-step, step stride) liegen im `Export ▾`-Menü. Unter `Settings` → **Viewer settings…** → **Layout** ist wählbar: **B** = Panel fest links, **C** = Minimal-Ansicht mit `Display…`-Popup.
+Aufbau: oben die Aktionsleiste (`Open`, `Export ▾`, `Video`, `Pop out`, `Reset view`), links das einklappbare Display-Panel mit **Data**, **Slice / Iso**, **Colour** und **Vectors**, unten die Playback-Leiste. Der Slice-/Iso-Block erscheint nur bei den passenden Darstellungen; die Export-Details (per-step, step stride) liegen im `Export ▾`-Menü. Unter `Settings` → **Viewer settings** → **Field Viewer…** → Tab **Viewer** → **Layout** ist wählbar: **B** = Panel fest links, **C** = Minimal-Ansicht mit `Display…`-Popup.
 
 Drei Schalter erweitern die Ansicht in Richtung ParaView:
 
@@ -1270,13 +1291,14 @@ Drei Schalter erweitern die Ansicht in Richtung ParaView:
 
 Die Stromlinien brauchen ein Vektor-Array mit drei Komponenten. Der VTK-Export schreibt es als `field`, sobald der Dump xyz-Komponenten enthält — genau dann ist der Schalter aktiv. Ein Dump, der nur den Betrag speichert, lässt ihn ausgegraut, und der Tooltip nennt den Grund.
 
-Unter `Settings` → **Viewer settings…** liegen alle Field-Viewer-Defaults (Auto-play, Standardansicht, Vektorpfeile) und die **Farbskala**: Colormap (jet, turbo, viridis, plasma, inferno, magma, coolwarm, rainbow, grayscale), **Reverse the colours**, Anzahl der **Colour steps** (256 = weicher Verlauf, bis 2 = diskrete Farbbänder) und eine Live-Vorschau. Die Einstellung wirkt sofort auf Fläche und Farbleiste und wird gespeichert; der Default bleibt die klassische Blau-nach-Rot-Tabelle. Die Zahlen-Grenzen bleiben im Viewer (`Auto`, `min`, `max`, `Log scale`). Der Farbleisten-Titel wird im selben Fenster unter **Colour bar title** eingestellt: links neben oder über dem Balken, mit X/Y-Position (normierte Viewport-Koordinaten), Textgröße und Drehwinkel. Der Balken selbst hat unter **Colour bar** X/Y-Position, Breite/Höhe, Schriftart (Arial/Times/Courier) und Label-Schriftgröße. **Preview** wendet die Einstellungen ohne Speichern auf den Viewer an; **Cancel** stellt den vorherigen Zustand wieder her, **Save** übernimmt sie. Das Fenster ist in die Tabs **Viewer**, **Colour**, **Colour bar** und **Mouse** gegliedert.
+Unter `Settings` → **Viewer settings** → **Field Viewer…** liegen alle Field-Viewer-Defaults in den Tabs **Colours** (Farben/Deckkraft), **Viewer** (Layout, Auto-play, Standardansicht, Vektorpfeile) und **Colour Scale** (Farbskala, Farbleiste und Titel); dazu kommt **Mouse** für die 3D-Navigation. Die **Farbskala** bietet Colormap (jet, turbo, viridis, plasma, inferno, magma, coolwarm, rainbow, grayscale), **Reverse the colours**, Anzahl der **Colour steps** (256 = weicher Verlauf, bis 2 = diskrete Farbbänder) und eine Live-Vorschau. Die Einstellung wirkt sofort auf Fläche und Farbleiste und wird gespeichert; der Default bleibt die klassische Blau-nach-Rot-Tabelle. Die Zahlen-Grenzen bleiben im Viewer (`Auto`, `min`, `max`, `Log scale`). Der Farbleisten-Titel wird unter **Colour bar title** eingestellt: links neben oder über dem Balken, mit X/Y-Position (normierte Viewport-Koordinaten), Textgröße und Drehwinkel. Der Balken selbst hat unter **Colour bar** X/Y-Position, Breite/Höhe, Schriftart (Arial/Times/Courier) und Label-Schriftgröße. **Preview** wendet die Einstellungen ohne Speichern auf den Viewer an; **Cancel** stellt den vorherigen Zustand wieder her, **Save** übernimmt sie.
 
-Unter `Settings` → **Viewer settings** → **Viewer colours** liegt das
-Untermenü mit getrennten Einträgen für **Field Viewer…**, **3D Design…**,
-**3D Antenna Pattern…** und **Mesh-Viewer…**. Jede Seite hat eigene Farben und
-Effekte (der Mesh-Viewer zusätzlich Critical-Cell-Schwellwert sowie Farbe und
-Deckkraft des 3D-Design-Mesh-Gitters):
+Unter `Settings` → **Viewer settings** liegen die getrennten Einträge
+**Field Viewer…**, **3D Design…**, **3D Antenna Pattern…** und
+**Mesh-Viewer…**. Jeder Eintrag öffnet einen eigenen Dialog mit den Farben und
+Effekten des jeweiligen Viewers (der Mesh-Viewer zusätzlich
+Critical-Cell-Schwellwert sowie Farbe und Deckkraft des
+3D-Design-Mesh-Gitters):
 **Field Viewer** (Hintergrund, Geometrie-Ghosts, Kanten, X/Y/Z-Achsen und
 Ruler, Feldrahmen, Farbleisten-Text; **Geometry opacity** und
 **Surface transparency**), **3D Design** (Hintergrund, Achsen,
@@ -1284,12 +1306,14 @@ Domain-/NF2FF-/Port-Rahmen, Selektionsumriss; **Geometry opacity** und
 **Overlay transparency**) und **Antenna Pattern 3D** (Gradienten-Hintergrund,
 Referenzgitter, Wireframe, Peak-Marker, Farbleiste, Titel,
 Orientierungsachsen; **Surface opacity**, **Wireframe transparency** und
-**Grid transparency**). Jede Tab-Seite hat einen **Reset … to defaults**-Knopf;
+**Grid transparency**). **Field Viewer…** enthält zusätzlich die Tabs
+**Viewer**, **Colour Scale** und **Mouse**. Jeder Dialog hat einen
+**Reset … to defaults**-Knopf;
 **Preview** wendet die Palette ohne Speichern auf die offenen Viewer und deren
 Pop-outs an, **Cancel** stellt den Ausgangszustand wieder her, **Save**
 speichert sie in `app_settings.json`. Die 2D-Mesh-Viewer-Farben und das
 3D-Design-Mesh-Gitter liegen jetzt unter
-**Viewer settings → Viewer colours → Mesh-Viewer…**.
+**Viewer settings → Mesh-Viewer…**.
 
 ![Magic Tee 10 GHz](images/field_viewer_magic_tee.png)
 

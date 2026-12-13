@@ -2197,14 +2197,6 @@ class MainWindow(QMainWindow):
             "fallback",
         )
         viewer_menu = tmenu.addMenu("Viewer settings")
-        add_action(
-            viewer_menu,
-            "Viewer settings\u2026",
-            slot=self._on_viewer_settings,
-            tip="Field Viewer colour scale (colour map, reverse, colour steps) "
-            "with live preview",
-        )
-        colours_menu = viewer_menu.addMenu("Viewer colours")
         for label, key, tip in (
             (
                 "Field Viewer\u2026",
@@ -2228,10 +2220,14 @@ class MainWindow(QMainWindow):
                 "Design mesh-plane colour/opacity.",
             ),
         ):
+            if key == "field":
+                slot = lambda _checked=False: self._on_viewer_settings()
+            else:
+                slot = lambda _checked=False, k=key: self._on_viewer_colors(k)
             add_action(
-                colours_menu,
+                viewer_menu,
                 label,
-                slot=lambda _checked=False, k=key: self._on_viewer_colors(k),
+                slot=slot,
                 tip=tip,
             )
         tmenu.addSeparator()
@@ -12414,15 +12410,18 @@ class MainWindow(QMainWindow):
         self, values: dict, *, persist: bool = False
     ) -> None:
         """Push the palette to every open VTK viewer (and pop-out)."""
+        supplied = dict(values or {})
         targets = self._viewer_color_targets()
         for name, viewers in targets.items():
-            palette = dict((values or {}).get(name) or {})
+            if name not in supplied:
+                continue
+            palette = dict(supplied.get(name) or {})
             for viewer in viewers:
                 try:
                     viewer.set_colors(palette)
                 except Exception as exc:  # noqa: BLE001 - never block on a colour
                     print(f"apply {name} viewer colours failed: {exc}")
-        mesh = dict((values or {}).get("mesh") or {})
+        mesh = dict(supplied.get("mesh") or {})
         if mesh:
             mesh_colors = dict(mesh.get("colors") or {})
             self.mesh_viewer.blockSignals(True)
@@ -12458,9 +12457,12 @@ class MainWindow(QMainWindow):
                     print("apply 3D Design mesh plane failed:", exc)
         if not persist:
             return
-        self.settings.field_viewer_colors = dict(values.get("field") or {})
-        self.settings.design_viewer_colors = dict(values.get("design") or {})
-        self.settings.antenna_vtk_colors = dict(values.get("antenna") or {})
+        if "field" in supplied:
+            self.settings.field_viewer_colors = dict(supplied.get("field") or {})
+        if "design" in supplied:
+            self.settings.design_viewer_colors = dict(supplied.get("design") or {})
+        if "antenna" in supplied:
+            self.settings.antenna_vtk_colors = dict(supplied.get("antenna") or {})
         if mesh:
             self.settings.mesh_viewer_colors = dict(mesh.get("colors") or {})
             self.settings.mesh_critical_min_penalty = float(
@@ -12481,8 +12483,8 @@ class MainWindow(QMainWindow):
                 self.settings.design_mesh_opacity = 0.25
         self.settings.save()
 
-    def _on_viewer_colors(self, start_tab: str = "field") -> None:
-        """Settings menu: edit the VTK viewer palettes with live preview."""
+    def _on_viewer_colors(self, group: str = "field") -> None:
+        """Settings menu: edit one viewer palette with live preview."""
         from app.ui.viewer_colors_dialog import ViewerColorsDialog
 
         snapshot = {
@@ -12498,6 +12500,7 @@ class MainWindow(QMainWindow):
         }
         dlg = ViewerColorsDialog(
             self,
+            group=group,
             field_colors=snapshot["field"],
             design_colors=snapshot["design"],
             antenna_colors=snapshot["antenna"],
@@ -12505,7 +12508,6 @@ class MainWindow(QMainWindow):
             critical_threshold=snapshot["mesh"]["critical_threshold"],
             design_mesh_color=snapshot["mesh"]["design_mesh_color"],
             design_mesh_opacity=snapshot["mesh"]["design_mesh_opacity"],
-            start_tab=start_tab,
             on_preview=lambda values: self._apply_viewer_color_schemes(values),
             on_restore=lambda: self._apply_viewer_color_schemes(snapshot),
         )
@@ -12538,32 +12540,36 @@ class MainWindow(QMainWindow):
         from app.ui.vtk_viewer import DEFAULT_VIEWER_LAYOUT, VIEWER_LAYOUTS, VIEW_PRESETS
 
         dlg = _ConfirmDiscardDialog(self)
-        dlg.setWindowTitle("Viewer settings")
-        dlg.resize(540, 470)
+        dlg.setWindowTitle("Field Viewer settings")
+        dlg.resize(620, 560)
         geo = self._dialog_geometry("viewer_settings_tabs")
         if geo is not None:
             dlg.restoreGeometry(geo)
         root = QVBoxLayout(dlg)
         tabs = QTabWidget()
         root.addWidget(tabs, 1)
+        tab_field_colors = QWidget()
+        field_colors_layout = QVBoxLayout(tab_field_colors)
+        from app.ui.viewer_colors_dialog import ViewerColorsDialog
+
+        self._field_colors_panel = ViewerColorsDialog(
+            self,
+            group="field",
+            field_colors=self.vtk_viewer.colors(),
+            embed=True,
+        )
+        field_colors_layout.addWidget(self._field_colors_panel.page_widget)
         tab_viewer = QWidget()
         viewer_layout = QVBoxLayout(tab_viewer)
-        tab_colour = QWidget()
-        colour_layout = QVBoxLayout(tab_colour)
         tab_bar = QWidget()
         bar_layout = QVBoxLayout(tab_bar)
         tab_mouse = QWidget()
         mouse_layout = QVBoxLayout(tab_mouse)
+        tabs.addTab(tab_field_colors, "Colours")
         tabs.addTab(tab_viewer, "Viewer")
-        tabs.addTab(tab_colour, "Colour")
-        tabs.addTab(tab_bar, "Colour bar")
+        tabs.addTab(tab_bar, "Colour Scale")
         tabs.addTab(tab_mouse, "Mouse")
-        try:
-            tabs.setCurrentIndex(
-                max(0, min(3, int(getattr(self.settings, "viewer_settings_tab", 0))))
-            )
-        except (TypeError, ValueError):
-            tabs.setCurrentIndex(0)
+        tabs.setCurrentIndex(0)
 
         # --- layout mode (B = docked panel, C = minimal + Display popup) -----
         grp_layout = QGroupBox("Layout")
@@ -12707,7 +12713,7 @@ class MainWindow(QMainWindow):
         csform.addRow("", chk_reverse)
         csform.addRow("Colour steps", spn_steps)
         csform.addRow("Preview", lbl_preview)
-        colour_layout.addWidget(grp_cs)
+        bar_layout.addWidget(grp_cs)
 
         # --- colour-bar geometry / font --------------------------------------
         from app.ui.vtk_viewer import COLOR_BAR_FONTS, DEFAULT_COLOR_BAR
@@ -12875,7 +12881,6 @@ class MainWindow(QMainWindow):
         mouse_layout.addStretch(1)
 
         viewer_layout.addStretch(1)
-        colour_layout.addStretch(1)
         bar_layout.addStretch(1)
 
         hint = QLabel(
@@ -12898,6 +12903,7 @@ class MainWindow(QMainWindow):
             "color_bar": self.vtk_viewer.color_bar_options(),
             "layout": self.vtk_viewer.layout_mode(),
             "mouse": self.vtk_viewer.mouse_options(),
+            "field_colors": self.vtk_viewer.colors(),
         }
 
         def _collect_options() -> dict:
@@ -12940,6 +12946,7 @@ class MainWindow(QMainWindow):
                     "swap_buttons": bool(chk_swap_buttons.isChecked()),
                     "right_button_pan": bool(chk_right_pan.isChecked()),
                 },
+                "field_colors": self._field_colors_panel.values()["field"],
             }
 
         def _confirm_discard() -> bool:
@@ -12986,6 +12993,9 @@ class MainWindow(QMainWindow):
                 target.set_color_bar_options(dict(opts["color_bar"]))
                 target.set_layout_mode(str(opts["layout"]))
                 target.set_mouse_options(dict(opts["mouse"]))
+            self._apply_viewer_color_schemes(
+                {"field": dict(opts["field_colors"])}
+            )
             design_viewer = getattr(self, "design_viewer", None)
             design_targets = [design_viewer]
             pop = getattr(design_viewer, "_popout_win", None)
@@ -13006,6 +13016,7 @@ class MainWindow(QMainWindow):
             self.settings.field_viewer_color_bar = dict(opts["color_bar"])
             self.settings.field_viewer_layout = str(opts["layout"])
             self.settings.field_viewer_mouse = dict(opts["mouse"])
+            self.settings.field_viewer_colors = dict(opts["field_colors"])
             self.settings.save()
 
         bb = QDialogButtonBox(

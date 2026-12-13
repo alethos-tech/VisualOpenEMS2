@@ -1,4 +1,4 @@
-"""Settings -> Viewer colours: palettes for the VTK viewer windows."""
+"""Settings -> Viewer settings: one palette dialog per viewer."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QPushButton,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -35,19 +34,29 @@ from app.viewer_colors import (
 )
 from app.ui.mesh_viewer import CRITICAL_PENALTY_STEPS, DEFAULT_MESH_COLORS
 
+_GROUPS = ("field", "design", "antenna", "mesh")
+_TITLES = {
+    "field": "Field Viewer",
+    "design": "3D Design",
+    "antenna": "Antenna 3D",
+    "mesh": "Mesh-Viewer",
+}
+
 
 class ViewerColorsDialog(QDialog):
-    """Edit the Field Viewer, 3D Design and Antenna VTK palettes.
+    """Edit one viewer palette; the Settings menu has one entry per group.
 
-    ``values()`` returns ``{"field": {...}, "design": {...}, "antenna": {...}}``.
-    ``on_preview`` / ``on_restore`` let the main window apply a live preview
-    without writing ``app_settings.json``; cancelling restores the snapshot.
+    ``values()`` returns only the selected group, e.g. ``{"field": {...}}`` or
+    the nested ``{"mesh": {...}}``.  ``on_preview`` / ``on_restore`` let the
+    main window apply a live preview without writing ``app_settings.json``;
+    cancelling restores the snapshot.
     """
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
+        group: str = "field",
         field_colors: dict | None = None,
         design_colors: dict | None = None,
         antenna_colors: dict | None = None,
@@ -55,12 +64,17 @@ class ViewerColorsDialog(QDialog):
         critical_threshold: float = 1.0,
         design_mesh_color: str = "#ffffff",
         design_mesh_opacity: float = 25.0,
-        start_tab: str = "field",
+        embed: bool = False,
         on_preview: Callable[[dict], None] | None = None,
         on_restore: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Viewer colours")
+        self.embed = bool(embed)
+        self.group = str(group or "field").lower()
+        if self.group not in _GROUPS:
+            self.group = "field"
+        title = _TITLES[self.group]
+        self.setWindowTitle(f"{title} colours")
         self.setModal(True)
         self.resize(620, 680)
         self._on_preview = on_preview
@@ -81,16 +95,10 @@ class ViewerColorsDialog(QDialog):
             "mesh": normalize_colors(mesh_colors, DEFAULT_MESH_COLORS),
         }
         self._buttons: dict[str, dict[str, QPushButton]] = {
-            "field": {},
-            "design": {},
-            "antenna": {},
-            "mesh": {},
+            name: {} for name in _GROUPS
         }
         self._spins: dict[str, dict[str, QDoubleSpinBox]] = {
-            "field": {},
-            "design": {},
-            "antenna": {},
-            "mesh": {},
+            name: {} for name in _GROUPS
         }
         self._critical_threshold = float(critical_threshold or 1.0)
         self._design_mesh_color = QColor(str(design_mesh_color or "#ffffff"))
@@ -101,53 +109,20 @@ class ViewerColorsDialog(QDialog):
         )
 
         root = QVBoxLayout(self)
-        note = QLabel(
-            "These colours, opacity and transparency values apply to the VTK "
-            "render windows: Field Viewer, 3D Design and the VTK antenna "
-            "pattern (including their pop-outs). The 2D Mesh Viewer overlays "
-            "stay under Settings -> Viewer settings -> Mesh colours."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #5d4037;")
-        root.addWidget(note)
+        if not self.embed:
+            note = QLabel(self._description())
+            note.setWordWrap(True)
+            note.setStyleSheet("color: #5d4037;")
+            root.addWidget(note)
 
-        tabs = QTabWidget()
-        tabs.addTab(
-            self._build_tab(
-                "field",
-                "Field Viewer",
-                FIELD_COLOR_FIELDS,
-                FIELD_EFFECT_FIELDS,
-                "Background, geometry ghosts, axes, colour-bar text and opacity.",
-            ),
-            "Field Viewer",
-        )
-        tabs.addTab(
-            self._build_tab(
-                "design",
-                "3D Design",
-                DESIGN_COLOR_FIELDS,
-                DESIGN_EFFECT_FIELDS,
-                "Background, axes, overlays, selection and opacity.",
-            ),
-            "3D Design",
-        )
-        tabs.addTab(
-            self._build_tab(
-                "antenna",
-                "Antenna Pattern 3D",
-                ANTENNA_COLOR_FIELDS,
-                ANTENNA_EFFECT_FIELDS,
-                "Gradient background, surface/grid accents, opacity and transparency.",
-            ),
-            "Antenna 3D",
-        )
-        tabs.addTab(self._build_mesh_tab(), "Mesh-Viewer")
-        start_index = {"field": 0, "design": 1, "antenna": 2, "mesh": 3}.get(
-            str(start_tab or "field").lower(), 0
-        )
-        tabs.setCurrentIndex(start_index)
-        root.addWidget(tabs, 1)
+        if self.group == "mesh":
+            page = self._build_mesh_page()
+        else:
+            page = self._build_page()
+        self.page_widget = page
+        root.addWidget(page, 1)
+        if self.embed:
+            return
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -166,29 +141,49 @@ class ViewerColorsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
+    def _description(self) -> str:
+        if self.group == "mesh":
+            return (
+                "Mesh Viewer overlay colours, critical-cell threshold, and the "
+                "3D Design mesh-plane colour/opacity."
+            )
+        return (
+            f"These colours, opacity and transparency values apply to the "
+            f"{_TITLES[self.group]}"
+            + (" view." if self.group == "design" else " (including its pop-out).")
+        )
+
     # ------------------------------------------------------------- construction
-    def _build_tab(
-        self,
-        group: str,
-        title: str,
-        fields: tuple[tuple[str, str, str], ...],
-        effect_fields: tuple[tuple[str, str, str], ...],
-        description: str,
-    ) -> QWidget:
+    def _build_page(self) -> QWidget:
+        group = self.group
+        title = _TITLES[group]
+        if group == "field":
+            fields = FIELD_COLOR_FIELDS
+            effects = FIELD_EFFECT_FIELDS
+            description = "Background, geometry ghosts, axes, colour-bar text and opacity."
+        elif group == "design":
+            fields = DESIGN_COLOR_FIELDS
+            effects = DESIGN_EFFECT_FIELDS
+            description = "Background, axes, overlays, selection and opacity."
+        else:
+            fields = ANTENNA_COLOR_FIELDS
+            effects = ANTENNA_EFFECT_FIELDS
+            description = "Gradient background, surface/grid accents, opacity and transparency."
+
         page = QWidget()
         layout = QVBoxLayout(page)
         heading = QLabel(description)
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
-        colour_box = QGroupBox(f"{title} - colours")
+        colour_box = QGroupBox("Colours")
         colour_form = QFormLayout(colour_box)
         for key, label, tip in fields:
             button = QPushButton()
             button.setToolTip(tip)
             button.clicked.connect(
-                lambda _checked=False, g=group, k=key, lab=label: self._choose(
-                    g, k, lab
+                lambda _checked=False, k=key, lab=label: self._choose(
+                    group, k, lab
                 )
             )
             self._buttons[group][key] = button
@@ -197,7 +192,7 @@ class ViewerColorsDialog(QDialog):
 
         effect_box = QGroupBox("Opacity / transparency")
         effect_form = QFormLayout(effect_box)
-        for key, label, tip in effect_fields:
+        for key, label, tip in effects:
             spin = QDoubleSpinBox()
             spin.setRange(0.0, 100.0)
             spin.setDecimals(0)
@@ -215,14 +210,14 @@ class ViewerColorsDialog(QDialog):
         layout.addWidget(effect_box)
 
         reset = QPushButton(f"Reset {title} to defaults")
-        reset.setToolTip("Restore the built-in colours and opacity values for this tab.")
-        reset.clicked.connect(lambda _checked=False, g=group: self._reset(g))
+        reset.setToolTip("Restore the built-in colours and opacity values.")
+        reset.clicked.connect(lambda _checked=False: self._reset(group))
         layout.addWidget(reset)
         layout.addStretch(1)
         self._paint(group)
         return page
 
-    def _build_mesh_tab(self) -> QWidget:
+    def _build_mesh_page(self) -> QWidget:
         """Mesh Viewer overlays and the 3D Design mesh-plane defaults."""
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -321,7 +316,7 @@ class ViewerColorsDialog(QDialog):
 
     # ------------------------------------------------------------------ editing
     def _paint(self, group: str | None = None) -> None:
-        groups = (group,) if group else tuple(self._buttons)
+        groups = (group,) if group else (self.group,)
         for name in groups:
             for key, button in self._buttons[name].items():
                 color = QColor(self._values[name][key])
@@ -357,20 +352,18 @@ class ViewerColorsDialog(QDialog):
         self._paint(group)
 
     def values(self) -> dict:
-        result = {
-            name: dict(values)
-            for name, values in self._values.items()
-            if name != "mesh"
-        }
-        result["mesh"] = {
-            "colors": dict(self._values["mesh"]),
-            "critical_threshold": float(
-                self._mesh_threshold.currentData() or 1.0
-            ),
-            "design_mesh_color": self._design_mesh_color.name(),
-            "design_mesh_opacity": float(self._design_mesh_spin.value()),
-        }
-        return result
+        if self.group == "mesh":
+            return {
+                "mesh": {
+                    "colors": dict(self._values["mesh"]),
+                    "critical_threshold": float(
+                        self._mesh_threshold.currentData() or 1.0
+                    ),
+                    "design_mesh_color": self._design_mesh_color.name(),
+                    "design_mesh_opacity": float(self._design_mesh_spin.value()),
+                }
+            }
+        return {self.group: dict(self._values[self.group])}
 
     # ----------------------------------------------------------------- lifecycle
     def _preview(self) -> None:

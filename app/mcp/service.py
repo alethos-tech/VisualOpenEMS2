@@ -34,6 +34,7 @@ from app.mcp.exports import (
     write_sparams_csv,
     write_sparams_json,
     z0_from_project,
+    z0_from_sparams_file,
 )
 from app.mcp.imports import import_geometry
 from app.mcp.jobs import JobManager
@@ -1941,7 +1942,7 @@ class McpService:
             out_dir.mkdir(parents=True, exist_ok=True)
         base = safe_basename(basename)
         run_project = load_run_project(project, run_dir)
-        z0 = z0_from_project(run_project)
+        project_z0 = z0_from_project(run_project)
         warnings: list[str] = []
         files: list[str] = []
         sweep_path = run_dir / "sweep.json"
@@ -1986,10 +1987,11 @@ class McpService:
                 sparams, sp_path, _sp_format, _sp_error = load_sparams_for_run(
                     point_dir
                 )
+                point_z0 = z0_from_sparams_file(sp_path) or project_z0
                 point_base = out_dir / f"{base}_p{index:03d}"
                 if fmt == "touchstone":
                     if sparams:
-                        target = write_touchstone(sparams, point_base, z0=z0)
+                        target = write_touchstone(sparams, point_base, z0=point_z0)
                         files.append(str(target))
                     elif sp_path and Path(sp_path).suffix.lower().startswith(".s"):
                         target = out_dir / f"{base}_p{index:03d}{Path(sp_path).suffix}"
@@ -2002,7 +2004,7 @@ class McpService:
                         f"Point {index}: S-parameters are not available as JSON."
                     )
                 elif fmt == "json":
-                    files.append(str(write_sparams_json(sparams, point_base.with_suffix(".json"), z0=z0)))
+                    files.append(str(write_sparams_json(sparams, point_base.with_suffix(".json"), z0=point_z0)))
                 elif fmt == "csv":
                     files.append(str(write_sparams_csv(sparams, point_base.with_suffix(".csv"))))
                 elif fmt == "png":
@@ -2019,6 +2021,7 @@ class McpService:
             sparams, sp_path, _sp_format, _sp_error = load_sparams_for_run(
                 run_dir
             )
+            z0 = z0_from_sparams_file(sp_path) or project_z0
             if fmt == "touchstone":
                 if sparams:
                     files.append(str(write_touchstone(sparams, out_dir / base, z0=z0)))

@@ -175,6 +175,14 @@ class PortDef:
     #: `MSLPort.direction` -> propagation sense), so this flips the port
     #: direction without moving its box. The geometry stays as drawn.
     reverse: bool = False
+    #: S-parameter reference (normalisation) impedance. ``"auto"`` follows
+    #: openEMS' per-type default: the port resistance for lumped/curve ports,
+    #: the extracted line impedance for MSL, coaxial, stripline and CPW, or
+    #: the analytic wave impedance for waveguide ports. ``"port"`` forces
+    #: ``resistance`` (Feed_R for MSL);
+    #: ``"fixed"`` uses ``sparam_ref_z0`` (e.g. 50 for a common VNA reference).
+    sparam_ref_mode: str = "auto"
+    sparam_ref_z0: float = 50.0
     #: Named-variable expressions that produced the numeric start/stop (and
     #: optionally wg_a/wg_b) fields. Keys use ``start.0``, ``stop.1``, ``wg_a``;
     #: values are strings or ``{"expr": ..., "scale": ...}`` for scaled fields.

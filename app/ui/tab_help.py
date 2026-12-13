@@ -160,7 +160,7 @@ Tips
     "Mesh Viewer": """MESH VIEWER - slices, cell sizes, 3D export
 
 Colours / threshold
-  - Settings → Viewer settings → Viewer colours → Mesh-Viewer… edits the
+  - Settings → Viewer settings → Mesh-Viewer… edits the
     grid/domain/NF2FF/port/critical overlay colours, the critical-cell
     threshold and the 3D Design mesh-plane colour/opacity.
 
@@ -961,16 +961,31 @@ Ports
     direction by swapping Start and Stop **when the run script is generated**.
     openEMS takes the port polarity from sign(Stop − Start) — the lumped
     excitation and current probe change sign, an MSL port gets the opposite
-    propagation sense — so the S-parameters of that port are referenced the
-    other way round. Its box does not move in the viewer and the project keeps
-    its original Start/Stop. Handy when a port ended up facing away (e.g. after
+    propagation sense — so that port sees the S-parameters from the other
+    direction. Its box does not move in the viewer and the project keeps its
+    original Start/Stop. Handy when a port ended up facing away (e.g. after
     copying a layout or when comparing the S21 phase with another tool).
     Not used for rect waveguide ports (their mode direction is the Direction
     field); the generated script logs that.
-  • The port's resistance is also the S11 reference (normalisation) impedance:
-    a 73 Ω lumped port yields a 73 Ω-referenced S11 and the .s1p header records
-    z0=73 (a 50 Ω port keeps the old 50 Ω result). Match it to the reference
-    impedance of the tool you compare against (e.g. a CST "Discrete Port").
+  • S-param reference (normalisation) is chosen per port in the Port dialog:
+      Auto (default)  openEMS' own reference. A lumped or curve port uses its
+                      resistance R; MSL, coaxial, stripline and CPW ports use
+                      the line impedance openEMS extracts from the geometry,
+                      waveguide ports the analytic wave impedance (CalcPort
+                      without ref_impedance).
+      Port resistance — force R (Feed_R for MSL), e.g. a 73 Ω lumped feed.
+      Fixed value     — renormalise to a value such as 50 Ω.
+    Port resistance appears only for lumped/MSL/curve; Fixed value works for
+    every port type. Internally, Port resistance/Fixed value pass
+    ref_impedance to CalcPort; Auto omits it, so openEMS keeps its own Z_ref.
+    The .s1p/.s2p header and sparams.json record the excited port's reference.
+    If several ports use different references, select Fixed value on all of
+    them for one common Touchstone z0.
+  • Resistance / Feed_R is the termination of a lumped or MSL port, not
+    necessarily its S-param reference: an MSL port defaults to the extracted
+    line impedance. A 50 Ω line with Feed_R=50 is unchanged; a line with a
+    different Z0 is referenced to that Z0. This matches openEMS' CalcPort()
+    default and its S-parameter documentation.
   • MSL (microstrip) ports also expose Propagation dir / Excitation dir: leave them on
     (auto) to derive both axes from the port box (propagation = longest edge, excitation
     = shortest); set them explicitly for unusual orientations. MSL ports are built after
@@ -983,10 +998,10 @@ Ports
           current is spread over the real metal width.
       Feed on a microstrip line / planar circuit (guided mode, defined Z0)
         → MSL port     =  CST "Waveguide / MSL Port".
-    A lumped port is a quasi-lumped source (S-params referenced to its Resistance);
-    an MSL port names the guided mode at the line cross-section (S-params
-    referenced to the line impedance). Use the MSL port only where a real line
-    with a defined characteristic impedance exists.
+    A lumped port is a quasi-lumped source (default S-params referenced to its
+    Resistance); an MSL port names the guided mode at the line cross-section
+    (default S-params referenced to the extracted line impedance). Use the MSL
+    port only where a real line with a defined characteristic impedance exists.
   • Remove Port — delete the selected entry (inactive ports can just stay off).
   • FreeCAD PORT_in1_start/stop or openems_port_* properties are imported automatically.
   • Settings → Port defaults — type, R, excite, mesh dirs used when FreeCAD omits them
@@ -1068,13 +1083,14 @@ geometry / port / NF2FF edits are shown as soon as the tree refreshes.
 Scene
   - Geometry: project boxes, cylinders, spheres, polygons and imported STL.
     Per-object colour, transparency and visibility from the project are used.
-  - Viewer colours: Settings → Viewer settings → Viewer colours → 3D Design…
+  - Viewer colours: Settings → Viewer settings → 3D Design…
     edits the background, X/Y/Z axes, ruler labels, domain/NF2FF/port outlines,
     selection outline, geometry opacity and overlay transparency. The palette
     applies live to this tab and its pop-out; Preview/Cancel/Save work like
     Viewer settings. Per-object material colours stay in the project.
   - Opacity: global geometry opacity (100 % = solid) is also available in the
-    scene panel; the saved default comes from Viewer colours → 3D Design.
+    scene panel; the saved default comes from Settings → Viewer settings →
+    3D Design…
   - Domain box: exact simulation area when the Mesh Viewer has a built CSX;
     otherwise the geometry bounds plus the project's boundary air margins.
     When it is switched off, the numeric ruler, the in-scene triad and the
@@ -2166,17 +2182,19 @@ Buttons / controls
     reference maps to the "size" length). A dump without a 3-component field
     array disables the checkbox. All vector settings are remembered across
     sessions (also mirrored to the pop-out and to the default in
-    Settings → Viewer settings… → Field Viewer).
+    Settings → Viewer settings → Field Viewer… → tab Viewer).
   • "View" (top row, right): standard view of the 3D pane — Isometric, From
     ±X / ±Y / ±Z, or "Fit (keep direction)" (only fits the camera, like the old
     Reset view). Picking one applies it immediately **and is remembered**: every
     field loaded afterwards starts in that view (same setting as Settings →
-    Viewer settings… → Field Viewer → "Default view"; the pop-out mirrors it).
-  • Viewer colours: Settings → Viewer settings → Viewer colours → Field
-    Viewer… edits the background, geometry ghosts, X/Y/Z axes and ruler, field
+    Viewer settings → Field Viewer… → tab Viewer → "Default view"; the pop-out
+    mirrors it).
+  • Viewer colours: Settings → Viewer settings → Field Viewer… → tab Colours
+    edits the background, geometry ghosts, X/Y/Z axes and ruler, field
     outline, colour-bar text, geometry opacity and surface transparency. The
-    palette applies live to the Field Viewer and its pop-out; the same submenu
-    has separate entries for 3D Design and 3D Antenna Pattern.
+    palette applies live to the Field Viewer and its pop-out; the same Viewer
+    settings submenu has separate entries for 3D Design, 3D Antenna Pattern
+    and Mesh-Viewer.
   • Next to it the bold box tells **which field is on screen**: the loaded file
     name without the frame number, e.g. "Field: E_substrate [V/m]". Hover it for
     the file name, the series length (frames) and the array.

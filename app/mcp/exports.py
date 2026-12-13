@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from app.models.port_specs import resolved_reference
+
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -19,14 +21,41 @@ def safe_basename(name: str | None) -> str:
 
 
 def z0_from_project(project) -> float:
-    for port in getattr(project, "ports", []) or []:
+    """Best-effort Touchstone z0 from the excited port's reference choice.
+
+    For an extracted line/waveguide reference the true value only exists after
+    ``CalcPort`` (in the run's ``sparams.json``); this fallback cannot know it,
+    so it returns 50 Ω.  Lumped/curve Auto, ``port`` and ``fixed`` are exact.
+    """
+    ports = list(getattr(project, "ports", []) or [])
+    if not ports:
+        return 50.0
+    port = next(
+        (item for item in ports if getattr(item, "excite_port", False)), ports[0]
+    )
+    mode, value = resolved_reference(port)
+    if mode in ("resistance", "fixed"):
         try:
-            value = float(getattr(port, "resistance", 50.0) or 50.0)
+            z0 = float(value)
         except (TypeError, ValueError):
-            continue
-        if np.isfinite(value) and value > 0:
-            return value
+            return 50.0
+        if np.isfinite(z0) and z0 > 0:
+            return z0
     return 50.0
+
+
+def z0_from_sparams_file(path: Path | str | None) -> float | None:
+    """Read the ``z0`` recorded by a run's ``sparams.json`` (None on failure)."""
+    if not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        z0 = float(data.get("z0") or 0.0)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if np.isfinite(z0) and z0 > 0:
+        return z0
+    return None
 
 
 def _arrays(sparams: dict[str, Any]) -> tuple[np.ndarray, list[tuple[str, np.ndarray]]]:

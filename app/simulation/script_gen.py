@@ -279,7 +279,7 @@ from app.csxcad_builder.quantize import (
 )
 from app.simulation.grid_dedupe import dedupe_grid_lines, get_domain_box
 from app.simulation.msl import extend_zero_propagation, resolve_msl_axes
-from app.models.port_specs import port_axes, reference_mode
+from app.models.port_specs import port_axes
 from app.simulation.excitation import apply_excitation
 
 
@@ -1492,9 +1492,10 @@ def main() -> int:
     )
     s_table = {}
     written = {}
-    # S-params are referenced to the port's own termination: R for a lumped
-    # port, Feed_R for MSL, and the extracted geometry impedance for a coax
-    # port.  Use that value for the Touchstone header as well.
+    # Per-port S-param reference: "auto" follows openEMS (R for lumped/curve,
+    # extracted line/waveguide impedance for MSL/coax/stripline/CPW/waveguide),
+    # "port" forces R/Feed_R, "fixed" uses sparam_ref_z0.  The Touchstone header
+    # records the excited port's value (Touchstone 1.0 has one z0).
     _exc = next(
         (po for po in port_objects if getattr(po[0], "excite_port", False)),
         port_objects[0] if port_objects else None,
@@ -1504,27 +1505,30 @@ def main() -> int:
     def _reference_z() -> float:
         if not _exc:
             return 50.0
-        _pdef, _pobj = _exc
-        _ptype = str(getattr(_pdef, "type", ""))
-        _mode = reference_mode(_ptype)
-        if _mode == "resistance":
-            return float(getattr(_pdef, "resistance", 50.0) or 50.0)
-        if _mode == "extracted":
-            _z = getattr(_pobj, "Z_ref", None)
-            if _z is not None:
-                _arr = np.asarray(_z)
-                if np.iscomplexobj(_arr):
-                    _arr = _arr.real
-                _arr = _arr.astype(float).ravel()
-                _arr = _arr[np.isfinite(_arr) & (_arr > 0.0)]
-                if _arr.size:
-                    return float(np.median(_arr))
-        return float(getattr(_pdef, "resistance", 50.0) or 50.0)
+        _value = sp.port_reference_impedance(_exc[0], _exc[1])
+        if _value is not None:
+            return float(_value)
+        return float(getattr(_exc[0], "resistance", 50.0) or 50.0)
 
     try:
         s_table = sp.compute_sparams_from_ports(out_dir, port_objects, freqs)
         ref_z = _reference_z()
         print(f"S-param reference impedance: {ref_z:g} ohm")
+        _all_refs = [
+            (str(getattr(_pd, "name", "?")), sp.port_reference_impedance(_pd, _po))
+            for _pd, _po in port_objects
+        ]
+        _distinct = {round(_v, 6) for _n, _v in _all_refs if _v is not None}
+        if len(_distinct) > 1:
+            _txt = ", ".join(
+                f"{_n}={_v:g}" for _n, _v in _all_refs if _v is not None
+            )
+            print(
+                "WARNING: ports use different S-param reference impedances "
+                f"({_txt}); the S-matrix mixes them and Touchstone z0 records "
+                "the excited port. Set 'S-param reference' to a fixed value "
+                "on all ports for one common reference."
+            )
         print("S-param keys:", list(s_table.keys()))
         finite_ok = False
         for k, v in s_table.items():

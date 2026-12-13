@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.models.port_specs import reference_mode
+from app.models.port_specs import resolved_reference
 
 
 def compute_sparams_from_ports(
@@ -32,10 +32,19 @@ def compute_sparams_from_ports(
     runs with :func:`merge_sparam_tables`.
 
     ``ref_impedance`` is the S-parameter reference (normalisation) impedance.
-    When ``None`` (default), openEMS uses each port's own resistance — the R
-    passed to ``AddLumpedPort`` (or ``Feed_R`` for MSL) — so a 73 Ω port yields
-    a 73 Ω-referenced S11 (matching CST's port impedance). Passing an explicit
-    value renormalises every port to it.
+    When ``None`` (default), each port follows its own ``sparam_ref_mode``:
+
+    * ``"auto"`` — openEMS' per-type default.  Lumped and curve ports use
+      their resistance R; MSL, coaxial, stripline and CPW ports are called
+      *without* ``ref_impedance``, so openEMS uses the line impedance it
+      extracts from the geometry (waveguide ports: the analytic wave
+      impedance).
+    * ``"port"`` — force the port resistance (Feed_R for MSL).
+    * ``"fixed"`` — use ``sparam_ref_z0``, e.g. 50 Ω for a common VNA reference.
+
+    Passing an explicit ``ref_impedance`` overrides every port.  A common
+    value is the safe choice for a multi-port Touchstone file: Touchstone 1.0
+    stores only one reference impedance, while per-port defaults may differ.
     """
     sim_dir = Path(sim_dir)
     freqs = np.asarray(freqs, dtype=float)
@@ -47,10 +56,12 @@ def compute_sparams_from_ports(
     for idx, (port_def, pobj) in enumerate(port_objects, start=1):
         name = getattr(port_def, "name", None) or f"port_{getattr(pobj, 'number', idx)}"
         _ref = ref_impedance
-        if _ref is None and reference_mode(getattr(port_def, "type", "")) == "resistance":
-            # Lumped, MSL and curve ports are terminated/referenced by their
-            # own resistance (AddLumpedPort R / AddMSLPort Feed_R / CurvePort R).
-            _ref = float(getattr(port_def, "resistance", 50.0) or 50.0)
+        if _ref is None:
+            _mode, _value = resolved_reference(port_def)
+            if _mode in ("resistance", "fixed"):
+                _ref = float(_value)
+            # "extracted": call CalcPort without ref_impedance so openEMS
+            # keeps its own Z_ref (MSL/coax/stripline/CPW/waveguide).
         try:
             try:
                 if _ref is None:
@@ -61,9 +72,11 @@ def compute_sparams_from_ports(
                 pobj.CalcPort(str(sim_dir), freqs)
             uf_ref = np.asarray(pobj.uf_ref, dtype=complex)
             uf_inc = np.asarray(pobj.uf_inc, dtype=complex)
+            _used = port_reference_impedance(port_def, pobj)
+            _ref_txt = f" ref={_used:g} ohm" if _used is not None else ""
             print(
                 f"Port {name}: |uf_inc|max={np.max(np.abs(uf_inc)):.3e} "
-                f"|uf_ref|max={np.max(np.abs(uf_ref)):.3e}"
+                f"|uf_ref|max={np.max(np.abs(uf_ref)):.3e}{_ref_txt}"
             )
             waves.append((idx, name, uf_inc, uf_ref))
         except Exception as e:  # noqa: BLE001
@@ -122,6 +135,30 @@ def _excited_wave_position(port_objects: list, waves: list) -> int | None:
     # no excitation flag set: the source port carries the only large uf_inc,
     # terminated (matched) ports have uf_inc ~ 0.
     return max(range(len(waves)), key=lambda p: float(np.max(np.abs(waves[p][2]))))
+
+
+def port_reference_impedance(port_def, port_obj) -> float | None:
+    """Resolved reference impedance of one port, for logs and the Touchstone header.
+
+    Must be called *after* ``CalcPort``: an extracted line/waveguide impedance
+    lives in ``port_obj.Z_ref`` only once openEMS has read the probe data.
+    Returns ``None`` for ports without an S-parameter reference (probe).
+    """
+    mode, value = resolved_reference(port_def)
+    if mode in ("resistance", "fixed"):
+        return float(value)
+    if mode == "extracted":
+        raw = getattr(port_obj, "Z_ref", None)
+        if raw is None:
+            return None
+        values = np.asarray(raw)
+        if np.iscomplexobj(values):
+            values = values.real
+        values = values.astype(float).ravel()
+        values = values[np.isfinite(values) & (values > 0.0)]
+        if values.size:
+            return float(np.median(values))
+    return None
 
 
 def load_sparams_json(path: Path | str) -> dict[str, np.ndarray]:
@@ -925,8 +962,9 @@ def write_sparam_ascii(network, out_path: Path | str) -> Path:
 def export_sparams(sparams: dict[str, np.ndarray], out_dir: Path | str, basename: str = "sparams", z0: float = 50.0) -> dict[str, Path]:
     """Write JSON + Touchstone + PNG for a completed S-param table.
 
-    ``z0`` is the reference impedance recorded in the Touchstone header (use the
-    port resistance so a 73 Ω port is not mislabelled as a 50 Ω file).
+    ``z0`` is the reference impedance recorded in the Touchstone header: the
+    excited port's resolved reference (R for lumped/curve, the extracted line/
+    waveguide impedance for MSL/coax/stripline/CPW/waveguide, or a fixed value).
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

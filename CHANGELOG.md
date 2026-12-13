@@ -11,6 +11,39 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 `MAJOR.MINOR.PATCH` follows SemVer strictly (`MAJOR` for breaking changes,
 `MINOR` for features, `PATCH` for fixes).
 
+## [0.24.3] - 2026-12-13
+
+### Added
+
+- **Per-port S-parameter reference.** The Port dialog has a new **S-param
+  reference** field: *Auto* (openEMS' own default), *Port resistance*
+  (R / `Feed_R`) or *Fixed value* (e.g. 50 Ω). `sparams.json` and the
+  Touchstone header record the excited port's reference; the run log warns
+  when several ports use different reference impedances.
+
+### Changed
+
+- **MSL S-parameters now default to openEMS' extracted line impedance.**
+  `CalcPort` is called without `ref_impedance` for MSL ports; `Feed_R` remains
+  the line termination but no longer overrides the S-parameter reference.
+  This matches openEMS' `CalcPort`/ports documentation. A 50 Ω line with
+  `Feed_R=50` is unchanged; existing projects without the new field use
+  *Auto*.
+- **Port help and the DE/EN guides** now describe the per-type references
+  consistently: lumped/curve use R by default, MSL/coax/stripline/CPW use
+  the extracted line impedance and waveguide ports the analytic wave
+  impedance.
+
+- **Viewer colour entries moved one level up.** The *Viewer colours* submenu
+  was removed; **Field Viewer…**, **3D Design…**, **3D Antenna Pattern…** and
+  **Mesh-Viewer…** are now direct entries under *Settings → Viewer settings*.
+- **Colour dialogs consolidated.** The separate *Viewer settings…* entry is
+  gone. *Field Viewer…* now opens the full Field Viewer settings dialog with
+  the tabs **Colours**, **Viewer**, **Colour Scale** and **Mouse**; the former
+  *Colour* options were merged into **Colour Scale**, and the 3D Design,
+  3D Antenna Pattern and Mesh-Viewer entries remain single-view dialogs.
+  Preview/Cancel/Save, reset and pop-out mirroring are unchanged.
+
 ## [0.24.2] - 2026-12-12
 
 ### Changed

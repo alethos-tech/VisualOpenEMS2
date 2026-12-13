@@ -12,6 +12,7 @@ from app.models.port_specs import (
     is_extended,
     port_axes,
     reference_mode,
+    resolved_reference,
     validate_port,
 )
 from app.models.project import PortDef
@@ -52,11 +53,63 @@ def test_extended_flags_match_openems_037() -> None:
 
 
 def test_reference_modes() -> None:
-    for kind in ("lumped", "msl", "curve"):
+    for kind in ("lumped", "curve"):
         assert reference_mode(kind) == "resistance"
-    for kind in ("rect_waveguide", "circ_waveguide", "coaxial", "stripline", "cpw"):
+    for kind in (
+        "msl",
+        "rect_waveguide",
+        "circ_waveguide",
+        "coaxial",
+        "stripline",
+        "cpw",
+        "waveguide",
+    ):
         assert reference_mode(kind) == "extracted"
     assert reference_mode("probe") == "none"
+
+
+def test_resolved_reference_honours_per_port_choice() -> None:
+    lumped = PortDef(name="l", type="lumped", resistance=73.0)
+    assert resolved_reference(lumped) == ("resistance", 73.0)
+
+    msl = PortDef(name="m", type="msl", resistance=73.0)
+    # MSL' Auto default is openEMS' extracted line impedance.
+    assert resolved_reference(msl) == ("extracted", 0.0)
+    msl.sparam_ref_mode = "port"
+    assert resolved_reference(msl) == ("resistance", 73.0)
+    msl.sparam_ref_mode = "fixed"
+    msl.sparam_ref_z0 = 50.0
+    assert resolved_reference(msl) == ("fixed", 50.0)
+
+    wg = PortDef(name="w", type="rect_waveguide")
+    wg.sparam_ref_mode = "port"  # no resistance field -> Auto
+    assert resolved_reference(wg) == ("extracted", 0.0)
+
+    probe = PortDef(name="p", type="probe")
+    probe.sparam_ref_mode = "fixed"
+    assert resolved_reference(probe) == ("none", 0.0)
+
+
+def test_port_sparam_reference_survives_project_roundtrip(tmp_path) -> None:
+    from app.models.project import Project
+
+    proj = Project.new_default("ref")
+    proj.ports = [
+        PortDef(
+            name="m",
+            type="msl",
+            start=[0, 0, 0],
+            stop=[10, 0, 1],
+            resistance=73.0,
+            sparam_ref_mode="fixed",
+            sparam_ref_z0=50.0,
+        )
+    ]
+    path = proj.save(tmp_path / "ref.fcsim.json")
+    port = Project.load(path).ports[0]
+    assert port.sparam_ref_mode == "fixed"
+    assert port.sparam_ref_z0 == 50.0
+    assert port.resistance == 73.0
 
 
 def test_axes_resolution_for_msl_stripline_and_cpw() -> None:

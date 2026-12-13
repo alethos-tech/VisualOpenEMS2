@@ -438,23 +438,43 @@ def main() -> int:
     assert abs(win.settings.design_mesh_opacity - 0.40) < 1e-9
     dlg = ViewerColorsDialog(
         win,
+        group="field",
         field_colors=win.vtk_viewer.colors(),
+    )
+    assert dlg.windowTitle() == "Field Viewer colours"
+    assert dlg.values()["field"]["background"] == "#112233"
+    assert dlg.values()["field"]["geometry_opacity"] == 33.0
+    assert "design" not in dlg.values()
+    dlg.close()
+    dlg_design = ViewerColorsDialog(
+        win,
+        group="design",
         design_colors=win.design_viewer.colors(),
+    )
+    assert dlg_design.windowTitle() == "3D Design colours"
+    assert dlg_design.values()["design"]["overlay_transparency"] == 20.0
+    dlg_design.close()
+    dlg_antenna = ViewerColorsDialog(
+        win,
+        group="antenna",
         antenna_colors=win.antenna_viewer.colors(),
+    )
+    assert dlg_antenna.windowTitle() == "Antenna 3D colours"
+    assert dlg_antenna.values()["antenna"]["wireframe_transparency"] == 50.0
+    dlg_antenna.close()
+    dlg_mesh = ViewerColorsDialog(
+        win,
+        group="mesh",
         mesh_colors=win.mesh_viewer.colors(),
         critical_threshold=win.mesh_viewer.critical_threshold(),
         design_mesh_color=win.design_viewer.mesh_color(),
         design_mesh_opacity=win.design_viewer.mesh_opacity() * 100.0,
     )
-    assert dlg.windowTitle() == "Viewer colours"
-    assert dlg.values()["field"]["background"] == "#112233"
-    assert dlg.values()["field"]["geometry_opacity"] == 33.0
-    assert dlg.values()["design"]["overlay_transparency"] == 20.0
-    assert dlg.values()["antenna"]["wireframe_transparency"] == 50.0
-    assert dlg.values()["mesh"]["colors"]["grid"] == "#010203"
-    assert dlg.values()["mesh"]["critical_threshold"] == 10.0
-    assert dlg.values()["mesh"]["design_mesh_opacity"] == 40.0
-    dlg.close()
+    assert dlg_mesh.windowTitle() == "Mesh-Viewer colours"
+    assert dlg_mesh.values()["mesh"]["colors"]["grid"] == "#010203"
+    assert dlg_mesh.values()["mesh"]["critical_threshold"] == 10.0
+    assert dlg_mesh.values()["mesh"]["design_mesh_opacity"] == 40.0
+    dlg_mesh.close()
     win._apply_viewer_color_schemes(
         {
             "field": {},

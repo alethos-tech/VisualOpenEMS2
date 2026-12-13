@@ -282,6 +282,14 @@ def _port_fields(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 errors.append("Port expressions must be an object.")
             else:
                 out[key] = dict(value)
+        elif key == "sparam_ref_mode":
+            text = str(value or "auto").strip().lower()
+            if text not in ("auto", "port", "fixed"):
+                errors.append(
+                    "Port field 'sparam_ref_mode' must be auto, port or fixed."
+                )
+            else:
+                out[key] = text
         elif key in (
             "direction",
             "prop_direction",

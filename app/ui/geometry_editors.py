@@ -255,6 +255,30 @@ class PortDialog(_NarrowDialog):
         self.spn_r.setRange(0.1, 1e4)
         self.spn_r.setDecimals(2)
         self.spn_r.setValue(float(p.resistance or 50.0))
+        self.cmb_sparam_ref = QComboBox()
+        self._sparam_choice = self._normalise_sparam_choice(
+            getattr(p, "sparam_ref_mode", "auto")
+        )
+        self.spn_sparam_ref_z0 = double_spin_box()
+        self.spn_sparam_ref_z0.setRange(0.1, 1e4)
+        self.spn_sparam_ref_z0.setDecimals(2)
+        self.spn_sparam_ref_z0.setSuffix(" Ω")
+        self.spn_sparam_ref_z0.setValue(
+            float(getattr(p, "sparam_ref_z0", 50.0) or 50.0)
+        )
+        self.cmb_sparam_ref.setToolTip(
+            "S-parameter reference (normalisation) impedance.\n"
+            "Auto follows openEMS: R for lumped/curve ports; the extracted\n"
+            "line impedance for MSL/coax/stripline/CPW; the analytic wave\n"
+            "impedance for waveguide ports."
+        )
+        self.spn_sparam_ref_z0.setToolTip(
+            "Reference impedance used when 'Fixed value' is selected,\n"
+            "e.g. 50 Ω to compare with a 50 Ω VNA or Touchstone file."
+        )
+        self.cmb_sparam_ref.currentIndexChanged.connect(
+            self._on_sparam_ref_changed
+        )
         self.cmb_dir = QComboBox()
         self.cmb_dir.addItems(["x", "y", "z"])
         self.cmb_dir.setCurrentText(p.direction or "z")
@@ -472,6 +496,8 @@ class PortDialog(_NarrowDialog):
         form.addRow("Name", self.ed_name)
         form.addRow("Type", self.cmb_type)
         form.addRow("Resistance (Ω)", self.spn_r)
+        form.addRow("S-param reference", self.cmb_sparam_ref)
+        form.addRow("Reference Z0 (Ω)", self.spn_sparam_ref_z0)
         form.addRow("Excitation direction", self.cmb_dir)
         self.lbl_hint = QLabel()
         self.lbl_hint.setWordWrap(True)
@@ -559,6 +585,30 @@ class PortDialog(_NarrowDialog):
         if metal:
             self._seed_metal = str(metal)
 
+    @staticmethod
+    def _normalise_sparam_choice(value: Any) -> str:
+        text = str(value or "auto").strip().lower()
+        if text == "resistance":
+            return "port"
+        return text if text in ("auto", "port", "fixed") else "auto"
+
+    def _on_sparam_ref_changed(self, _index: int = 0) -> None:
+        self._sparam_choice = self._normalise_sparam_choice(
+            self.cmb_sparam_ref.currentData()
+        )
+        self._update_sparam_ref_rows()
+
+    def _update_sparam_ref_rows(self) -> None:
+        form = self.layout()
+        if isinstance(form, QFormLayout):
+            fixed = (
+                self._normalise_sparam_choice(
+                    self.cmb_sparam_ref.currentData()
+                )
+                == "fixed"
+            )
+            form.setRowVisible(self.spn_sparam_ref_z0, fixed)
+
     def _on_type_changed(self, kind: str) -> None:
         """Show only the fields that matter for the selected port type."""
         spec = get_spec(str(kind))
@@ -586,6 +636,33 @@ class PortDialog(_NarrowDialog):
             form.setRowVisible(self.cmb_width, spec.show_lumped_width)
             form.setRowVisible(self.cmb_prop, spec.show_dir_fields)
             form.setRowVisible(self.cmb_exc, spec.show_dir_fields)
+            # Rebuild the reference choices for this type: "Port resistance"
+            # only exists for lumped/MSL/curve ports.  Keep the user's choice
+            # when the new type supports it, otherwise fall back to Auto.
+            desired = self._sparam_choice
+            self.cmb_sparam_ref.blockSignals(True)
+            self.cmb_sparam_ref.clear()
+            self.cmb_sparam_ref.addItem("Auto (openEMS)", "auto")
+            if spec.show_resistance:
+                self.cmb_sparam_ref.addItem(
+                    "Port resistance (Feed_R)"
+                    if spec.kind == "msl"
+                    else "Port resistance (R)",
+                    "port",
+                )
+            self.cmb_sparam_ref.addItem("Fixed value", "fixed")
+            index = self.cmb_sparam_ref.findData(desired)
+            self.cmb_sparam_ref.setCurrentIndex(index if index >= 0 else 0)
+            self.cmb_sparam_ref.blockSignals(False)
+            self._sparam_choice = self._normalise_sparam_choice(
+                self.cmb_sparam_ref.currentData()
+            )
+            self._update_sparam_ref_rows()
+            res_label = form.labelForField(self.spn_r)
+            if res_label is not None:
+                res_label.setText(
+                    "Feed_R (Ω)" if spec.kind == "msl" else "Resistance (Ω)"
+                )
             label = form.labelForField(self.cmb_dir)
             if label is not None:
                 label.setText(spec.direction_label)
@@ -658,6 +735,10 @@ class PortDialog(_NarrowDialog):
             start=start,
             stop=stop,
             resistance=float(self.spn_r.value()),
+            sparam_ref_mode=self._normalise_sparam_choice(
+                self.cmb_sparam_ref.currentData()
+            ),
+            sparam_ref_z0=float(self.spn_sparam_ref_z0.value()),
             direction=self.cmb_dir.currentText(),
             prop_direction=self.cmb_prop.currentData() or "",
             exc_direction=self.cmb_exc.currentData() or "",

@@ -1,7 +1,8 @@
 """Pure tests for the S-parameter reference impedance (app.postproc.sparams).
 
-A run must reference S11 to the port's own resistance (the AddLumpedPort R), so
-a 73 Ω port yields a 73 Ω-referenced S11 instead of being forced to 50 Ω.
+Auto follows openEMS: the port resistance for lumped/curve ports, the extracted
+line/waveguide impedance for MSL and the other transmission-line ports.  A
+per-port override can force the resistance or a fixed value.
 """
 
 from __future__ import annotations
@@ -25,9 +26,22 @@ class _FakePort:
 
 
 class _FakeDef:
-    def __init__(self, name: str, excite: bool) -> None:
+    def __init__(
+        self,
+        name: str,
+        excite: bool,
+        *,
+        type: str = "lumped",  # noqa: A002 - mirrors PortDef.type
+        resistance: float = 50.0,
+        sparam_ref_mode: str = "auto",
+        sparam_ref_z0: float = 50.0,
+    ) -> None:
         self.name = name
         self.excite_port = excite
+        self.type = type
+        self.resistance = resistance
+        self.sparam_ref_mode = sparam_ref_mode
+        self.sparam_ref_z0 = sparam_ref_z0
 
 
 def _table():
@@ -38,36 +52,108 @@ def _table():
     return freqs, port, inc, ref
 
 
-def test_default_lets_openems_use_port_own_resistance(tmp_path):
+def test_lumped_auto_uses_its_resistance(tmp_path):
     freqs, port, inc, ref = _table()
     table = sp.compute_sparams_from_ports(
-        tmp_path, [(_FakeDef("p1", True), port)], freqs
+        tmp_path, [(_FakeDef("p1", True, resistance=73.0), port)], freqs
     )
-    # no explicit reference -> CalcPort called without ref_impedance
-    assert port.calls == [None]
+    assert port.calls == [73.0]
     np.testing.assert_allclose(table["S11"], ref / inc)
+
+
+def test_extracted_auto_calls_calcport_without_reference(tmp_path):
+    freqs, port, inc, ref = _table()
+    sp.compute_sparams_from_ports(
+        tmp_path,
+        [(_FakeDef("m1", True, type="msl", resistance=73.0), port)],
+        freqs,
+    )
+    # no ref_impedance: openEMS uses its extracted line impedance
+    assert port.calls == [None]
 
 
 def test_explicit_reference_is_forwarded(tmp_path):
     freqs, port, inc, ref = _table()
     sp.compute_sparams_from_ports(
-        tmp_path, [(_FakeDef("p1", True), port)], freqs, ref_impedance=73.0
+        tmp_path, [(_FakeDef("p1", True), port)], freqs, ref_impedance=60.0
     )
-    assert port.calls == [73.0]
+    assert port.calls == [60.0]
 
 
-def test_msl_port_uses_its_resistance_as_reference(tmp_path):
-    class _MslDef(_FakeDef):
-        type = "msl"
-        resistance = 73.0
-
+def test_msl_port_resistance_override(tmp_path):
     freqs, port, inc, ref = _table()
     sp.compute_sparams_from_ports(
-        tmp_path, [(_MslDef("m1", True), port)], freqs
+        tmp_path,
+        [
+            (
+                _FakeDef(
+                    "m1",
+                    True,
+                    type="msl",
+                    resistance=73.0,
+                    sparam_ref_mode="port",
+                ),
+                port,
+            )
+        ],
+        freqs,
     )
-    # an MSL port is terminated with Feed_R = its resistance; the S-params
-    # must be referenced to that value, not the numerically extracted Z_ref
     assert port.calls == [73.0]
+
+
+def test_fixed_reference_override(tmp_path):
+    freqs, port, inc, ref = _table()
+    sp.compute_sparams_from_ports(
+        tmp_path,
+        [
+            (
+                _FakeDef(
+                    "m1",
+                    True,
+                    type="msl",
+                    resistance=73.0,
+                    sparam_ref_mode="fixed",
+                    sparam_ref_z0=50.0,
+                ),
+                port,
+            )
+        ],
+        freqs,
+    )
+    assert port.calls == [50.0]
+
+
+def test_port_reference_impedance_reads_extracted_zref():
+    class _Extracted:
+        Z_ref = np.array([49.0, 50.0, 51.0])
+
+    msl = _FakeDef("m1", True, type="msl", resistance=73.0)
+    assert sp.port_reference_impedance(msl, _Extracted()) == 50.0
+    assert sp.port_reference_impedance(
+        _FakeDef("l1", True, resistance=73.0), _Extracted()
+    ) == 73.0
+
+
+def test_z0_helpers_use_the_resolved_reference(tmp_path):
+    from app.mcp.exports import z0_from_project, z0_from_sparams_file
+
+    class _Project:
+        ports = [
+            _FakeDef(
+                "m",
+                True,
+                type="msl",
+                resistance=73.0,
+                sparam_ref_mode="fixed",
+                sparam_ref_z0=50.0,
+            )
+        ]
+
+    assert z0_from_project(_Project()) == 50.0
+    path = tmp_path / "sparams.json"
+    path.write_text('{"freq": [], "z0": 73.0}', encoding="utf-8")
+    assert z0_from_sparams_file(path) == 73.0
+    assert z0_from_sparams_file(tmp_path / "missing.json") is None
 
 
 def test_export_sparams_accepts_reference_z0(tmp_path):
