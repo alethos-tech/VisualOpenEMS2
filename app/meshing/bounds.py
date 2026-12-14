@@ -339,6 +339,57 @@ def nf2ff_required_air_margin_units(targets: Any) -> float:
     return geo_min + pml_min + NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
 
 
+#: Stand-off below which the pre-run check reports the NF2FF box as sitting in
+#: the reactive near field (λ/4 at λ_min).  Stricter than the λ/10 floor of the
+#: placement rule: λ/10 still records a usable surface, λ/4 is the recommended
+#: distance, and the fit reaches it whenever the air margin leaves room.
+NF2FF_RECOMMENDED_CLEARANCE_LAMBDA = 0.25
+
+
+def nf2ff_air_margin_advice(mesh: Any, sim: Any, targets: Any) -> dict:
+    """What it takes to give the fitted NF2FF box a λ/4 geometry clearance.
+
+    Returns ``{"clearance", "air_margin"}`` in drawing units (the λ/4 target
+    and the smallest air margin that lets the fit reach it: λ/4 + λ/4 to the
+    PML + snap slack), plus ``"antenna_pml_lambda"`` — the Antenna-mode "PML
+    distance" factor (× λ at f_start, rounded up to 0.05) that yields that air
+    margin — and ``"text"``, a one-line instruction naming the GUI field.
+    """
+    import math
+
+    from app.meshing.rules import wavelength_m
+
+    lam = float(targets.lambda_min_units)
+    clearance = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * lam
+    _geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    slack = NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+    air = clearance + pml_min + slack
+    f_lo = min(float(mesh.start_frequency or 0.0), float(mesh.stop_frequency or 0.0))
+    if f_lo <= 0.0:
+        f_lo = float(targets.f_max_hz)
+    lam_start = wavelength_m(f_lo, 1.0) / float(targets.unit_m)
+    factor = math.ceil(air / lam_start * 20.0 - 1e-9) / 20.0 if lam_start > 0 else 0.0
+    if getattr(sim, "antenna_mode", False):
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Antenna "
+            f"simulation -> PML distance >= {factor:.2f} x lambda (air margin "
+            f">= {air:.4g}), Apply, Build Mesh, then Fit NF2FF"
+        )
+    else:
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Boundary "
+            "conditions -> untick 'Air margin auto' and set the air margin "
+            f">= {air:.4g} (or Antenna simulation mode with PML distance >= "
+            f"{factor:.2f} x lambda), Apply, Build Mesh, then Fit NF2FF"
+        )
+    return {
+        "clearance": clearance,
+        "air_margin": air,
+        "antenna_pml_lambda": factor,
+        "text": text,
+    }
+
+
 def nf2ff_pml_clearance_units(
     lines: list[Any], pml_cells: list[int], start: list[float], stop: list[float]
 ) -> tuple[float, str]:

@@ -974,6 +974,13 @@ def main() -> int:
     except Exception as _e:  # noqa: BLE001 — protection must not block a run
         print(f"  repair protection skipped: {_e}")
         _protected = None
+    try:
+        from app.meshing.stl_planes import stl_plane_setup
+
+        _stl_planes = stl_plane_setup(project, prims, mesh.manual_mesh_lines)
+    except Exception as _e:  # noqa: BLE001 — never block a run
+        print(f"  imported-solid face planes skipped: {_e}")
+        _stl_planes = None
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
@@ -986,6 +993,7 @@ def main() -> int:
             properties_mesh_setup=properties_mesh_setup,
             ports=active_ports,
             protected=_protected,
+            stl_planes=_stl_planes,
         )
     # Zero-thickness PEC sheets only get their 1 nm thickness once the grid
     # exists — the mesher must see the authored geometry.

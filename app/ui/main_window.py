@@ -1354,8 +1354,12 @@ class MainWindow(QMainWindow):
         self.lbl_eta = QLabel("")
         self.lbl_eta.setVisible(False)
         self.lbl_eta.setToolTip(
-            "Estimated remaining wall-clock time, extrapolated from the "
-            "engine's current seconds/timestep and the remaining timesteps."
+            "Estimated remaining wall-clock time.\n"
+            "~ (energy): when the energy end criterion will be reached at the "
+            "current decay rate (dB per timestep, fitted to the recent energy "
+            "readings) - runs normally stop here.\n"
+            "max / <= (max TS): worst case, running all max_timesteps; shown "
+            "alone until the energy has started to decay."
         )
         self.status.addPermanentWidget(self.lbl_eta)
         # Security-relevant MCP state: a red badge is visible whenever an
@@ -2400,6 +2404,13 @@ class MainWindow(QMainWindow):
         )
         add_action(
             hmenu,
+            "Mesh && domain rules of thumb\u2026",
+            slot=lambda: show_tab_help(self, "Mesh & Domain Rules of Thumb"),
+            tip="How to choose max/min cell, grading, PML distance, port box "
+            "and run settings, with a check-list",
+        )
+        add_action(
+            hmenu,
             "Variable sweep (geometry, mesh, runs)…",
             slot=lambda: show_tab_help(self, "Variable Sweep"),
             tip="Targets, values, mesh impact, run count, S-parameters vs NF2FF",
@@ -2930,6 +2941,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_auto_grid(result.auto_mesh_lines)
             self.mesh_viewer.set_csx(result.csx)
             self._mesh_sig = self._mesh_signature()
+            self._grid_sig = self._grid_params_signature()
             self._mesh_deleted = False
             self._sync_scene_info()
             self._set_mesh_report("\n".join(result.lines))
@@ -5126,6 +5138,7 @@ class MainWindow(QMainWindow):
         if dlg.panel.patch_group_visible:
             self.sim_params.patch_params = dict(dlg.panel.patch_params)
         self._on_sim_params_changed()
+        self._check_mesh_outdated_after_apply("Simulation Parameters")
         self._log(
             "Simulation parameters applied: "
             f"end_criteria={self.project.sim.end_criteria:g}, "
@@ -5192,6 +5205,7 @@ class MainWindow(QMainWindow):
             f"start={m.start_frequency:.6g}, stop={m.stop_frequency:.6g}, "
             f"target={(m.target_frequency or 0.0):.6g}"
         )
+        self._check_mesh_outdated_after_apply("Mesh Parameters")
         self._refresh_run_script_if_generated()
 
     def _refresh_run_script_if_generated(self) -> None:
@@ -6371,6 +6385,7 @@ class MainWindow(QMainWindow):
                 )
                 self.mesh_viewer.set_csx(csx)
                 self._mesh_sig = self._mesh_signature()
+                self._grid_sig = self._grid_params_signature()
                 self._log(f"Mesh Viewer: loaded recorded mesh {xml}")
                 return True
             except Exception as e:  # noqa: BLE001
@@ -6405,6 +6420,53 @@ class MainWindow(QMainWindow):
         }
         blob = _json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _grid_params_signature(self) -> str:
+        """Hash of the parameter-dialog settings that shape the grid/domain.
+
+        Frequencies, mesh preset, boundary, PML, air margin, symmetry and the
+        antenna-mode knobs: exactly what Simulation/Mesh Parameters -> Apply
+        can change without touching geometry.  Recorded at every build, so an
+        Apply that changes it can mark the drawn grid as outdated.
+        """
+        import hashlib
+        import json as _json
+        from dataclasses import asdict
+
+        sim = self.project.sim
+        payload = {
+            "mesh": asdict(self.project.mesh),
+            "boundary": asdict(self.project.boundary),
+            "antenna": [
+                bool(getattr(sim, "antenna_mode", False)),
+                getattr(sim, "antenna_pml_lambda", None),
+                getattr(sim, "antenna_cells_per_wavelength", None),
+            ],
+        }
+        blob = _json.dumps(payload, sort_keys=True, default=str)
+        return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _check_mesh_outdated_after_apply(self, source: str) -> None:
+        """After a parameter Apply: flag the drawn grid if it no longer fits."""
+        viewer = getattr(self, "mesh_viewer", None)
+        if viewer is None or getattr(viewer, "_csx", None) is None:
+            return
+        built = getattr(self, "_grid_sig", None)
+        try:
+            now = self._grid_params_signature()
+        except Exception:  # noqa: BLE001 — a hint must never break Apply
+            return
+        if built is None or built == now:
+            if built == now and hasattr(viewer, "set_mesh_outdated"):
+                viewer.set_mesh_outdated("")
+            return
+        if hasattr(viewer, "set_mesh_outdated"):
+            viewer.set_mesh_outdated(source)
+        self._log(
+            f"{source} changed the domain/mesh settings: the Mesh Viewer still "
+            "shows the grid of the last build (lines can lie outside the new "
+            "domain). Click Build Mesh before Fit NF2FF / Run."
+        )
 
     def _ensure_mesh_viewer_content(self, prefer_recorded: bool = True) -> None:
         """Show the last mesh when the Mesh Viewer is opened.
@@ -9796,6 +9858,23 @@ class MainWindow(QMainWindow):
         self.project.sim.nf2ff_enabled = True
         self.chk_nf2ff.setChecked(True)
         self._log(f"NF2FF fitted to geometry + air margin≈{margin:.3g}: {n.start} → {n.stop}")
+        from app.meshing.bounds import (
+            NF2FF_RECOMMENDED_CLEARANCE_LAMBDA,
+            nf2ff_air_margin_advice,
+        )
+
+        quarter = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * float(t.lambda_min_units)
+        if margin < quarter * (1.0 - 1e-6):
+            # The fit is capped by the PML rule (λ/4 + 2 cells kept to the
+            # PML): pressing Fit again gives the same box, so say what to
+            # enlarge instead of leaving the pre-run warning unexplained.
+            advice = nf2ff_air_margin_advice(self.project.mesh, self.project.sim, t)
+            self._log(
+                f"WARNING NF2FF: the box is only {margin:.4g} from the geometry "
+                f"(< lambda/4 = {quarter:.4g}) because the air margin leaves no "
+                f"more room before the PML; needed air margin ≈ "
+                f"{advice['air_margin']:.4g}. Fix: {advice['text']}."
+            )
         self._refresh_tree()
         self._update_viewer_nf2ff()
 
@@ -10633,6 +10712,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_csx(CSX, keep_view=True)
             self._mesh_sig = self._mesh_signature()
             self._viewer_geometry_sig = self._mesh_sig
+            self._grid_sig = self._grid_params_signature()
             self._sync_scene_info()
             # the 3D Design mesh-plane overlay follows the newly built grid
             self._refresh_design_viewer(fit=False)

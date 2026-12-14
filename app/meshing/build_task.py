@@ -494,6 +494,13 @@ def build_mesh_and_validate(
                 )
             except Exception:  # noqa: BLE001 — protection must not block a build
                 _protected = None
+            try:
+                from app.meshing.stl_planes import stl_plane_setup
+
+                _stl_planes = stl_plane_setup(project, primitives, mesh.manual_mesh_lines)
+            except Exception as e:  # noqa: BLE001 — never block a build
+                _log(f"imported-solid face planes skipped: {e}")
+                _stl_planes = None
             setup = generate_mesh(
                 CSX,
                 mesh,
@@ -502,6 +509,7 @@ def build_mesh_and_validate(
                 primitives_mesh_setup=primitives_mesh_setup,
                 ports=active_ports,
                 protected=_protected,
+                stl_planes=_stl_planes,
             )
         # Zero-thickness PEC sheets only get their 1 nm thickness once the grid
         # exists — the mesher must see the authored geometry.
