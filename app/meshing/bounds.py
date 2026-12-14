@@ -179,8 +179,25 @@ def domain_box_units(project: Any, primitives: list[dict]) -> tuple[list[float],
         air = [0.0] * 6
     if len(air) != 6:
         air = [0.0] * 6
-    box_lo = [lo[i] - air[2 * i] for i in range(3)]
-    box_hi = [hi[i] + air[2 * i + 1] for i in range(3)]
+    # easyMesh puts the PML cells OUTSIDE the air margin (``PML_8`` appends 8
+    # cells of the max cell size), and openEMS absorbs inside the grid: the
+    # domain the solver uses therefore ends that much further out.  Without
+    # it the outline sat 8 cells inside the grid and the PML lines looked
+    # like mesh outside the domain.
+    pml = [0.0] * 6
+    try:
+        from app.meshing.rules import compute_targets as _ct
+
+        boundary = project.boundary
+        n_pml = int(getattr(boundary, "pml_size", 8) or 0)
+        eff = project.effective_mesh() if hasattr(project, "effective_mesh") else project.mesh
+        cell = float(_ct(eff).max_cell_units)
+        kinds = [boundary.xmin, boundary.xmax, boundary.ymin, boundary.ymax, boundary.zmin, boundary.zmax]
+        pml = [n_pml * cell if str(k).upper().startswith("PML") else 0.0 for k in kinds]
+    except Exception:  # noqa: BLE001 — the outline must not depend on meshing
+        pml = [0.0] * 6
+    box_lo = [lo[i] - air[2 * i] - pml[2 * i] for i in range(3)]
+    box_hi = [hi[i] + air[2 * i + 1] + pml[2 * i + 1] for i in range(3)]
     from app.meshing.symmetry import clip_box
 
     return clip_box(box_lo, box_hi, getattr(project, "boundary", None))

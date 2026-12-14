@@ -9,6 +9,7 @@ from app.meshing.stl_planes import (
     insert_planes,
     merge_close,
     primitive_face_planes,
+    split_oversized,
 )
 
 
@@ -84,6 +85,50 @@ def test_insert_planes_respects_protected_lines():
     )
     assert 1.0 in lines
     assert 1.01 not in new and 1.5 in new
+
+
+def test_insert_planes_puts_an_off_grid_port_line_in_place_of_the_plane():
+    """A waveguide wall that is also a port face must not leave a sliver.
+
+    The port line is added later by the port alignment; if the plane were
+    skipped here the regular line 0.038 away would survive and set the time
+    step (measured on a corrugated horn: 1.5111 next to the wall at 1.5494).
+    """
+    grid = np.array([0.0, 0.3778, 0.7556, 1.1333, 1.3222, 1.5111, 1.7, 1.9])
+    lines, new = insert_planes(
+        grid, [1.5494], min_sep=0.048, max_res=0.192, ratio=1.35,
+        protected=[1.54939997],
+    )
+    assert np.min(np.abs(lines - 1.54939997)) < 1e-9
+    assert not np.any(np.abs(lines - 1.5111) < 1e-6)
+    assert np.diff(lines).min() >= 0.048 - 1e-9
+
+
+def test_split_oversized_touches_only_the_cells_above_the_limit():
+    """Regression: one oversized cell must not halve the uniform air cells."""
+    air = 3.4 + 0.192175 * np.arange(12)
+    grid = np.concatenate([[3.0, 3.21], air])  # the 0.21 cell is the only one > max
+    out = split_oversized(grid, 0.192175)
+    d = np.diff(out)
+    assert out.size == grid.size + 1  # 3.0..3.21 split once
+    assert np.allclose(d[3:], 0.192175)  # every air cell untouched
+    assert d.max() <= 0.192175 * (1 + 1e-9)
+
+
+def test_split_oversized_ignores_float32_rounding():
+    cell = float(np.float32(0.19217465)) * (1 + 3e-8)
+    grid = np.cumsum([0.0] + [cell] * 5)
+    assert split_oversized(grid, 0.19217465).size == grid.size
+
+
+def test_insert_planes_keeps_the_air_cells_at_the_max_size():
+    """Planes inside a solid must not double the air grid next to it."""
+    m = 0.192175
+    grid = np.concatenate([-5.0 + m * np.arange(9), [-3.4, -3.25, -3.1], 3.4 + m * np.arange(9)])
+    grid = np.unique(np.concatenate([grid, np.linspace(-3.1, 3.4, 35)]))
+    lines, new = insert_planes(grid, [-3.0, 0.0, 2.0], min_sep=0.048, max_res=m, ratio=1.35)
+    air = np.diff(lines[lines >= 3.4 + 2 * m])
+    assert np.allclose(air, m, rtol=1e-6)
 
 
 def test_insert_planes_ignores_float32_duplicates():

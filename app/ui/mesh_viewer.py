@@ -4674,14 +4674,39 @@ class MeshGeometryViewer(QWidget):
         return {"x": np.asarray([]), "y": np.asarray([]), "z": np.asarray([])}
 
     def _grid_area(self):
-        if self._domain_override is not None:
-            return self._domain_override
+        grid = None
         if self._csx is not None:
             try:
-                return get_sim_area(self._csx)
+                grid = get_sim_area(self._csx)
             except Exception:  # noqa: BLE001
-                return None
+                grid = None
+        if self._domain_override is not None:
+            # The override is estimated from geometry + air margin + PML after a
+            # Simulation Parameters edit.  While it still describes the loaded
+            # grid (every face within about one cell) the grid's own extent is
+            # exact; only a real change of the margin/boundary shows the new box.
+            if grid is not None and self._override_matches_grid(grid):
+                return grid
+            return self._domain_override
+        if grid is not None:
+            return grid
         return self._scene_area
+
+    def _override_matches_grid(self, grid) -> bool:
+        try:
+            lo, hi = self._domain_override
+            g = self._csx.GetGrid()
+            for i in range(3):
+                lines = np.asarray(g.GetLines(i), dtype=float)
+                cell = float(np.max(np.diff(lines))) if lines.size > 1 else 0.0
+                tol = 1.5 * cell + 1e-9
+                if abs(float(lo[i]) - float(grid[0][i])) > tol:
+                    return False
+                if abs(float(hi[i]) - float(grid[1][i])) > tol:
+                    return False
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _grid_infos(self) -> list:
         if self._csx is not None:

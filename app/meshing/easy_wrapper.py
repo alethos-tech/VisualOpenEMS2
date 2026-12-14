@@ -52,17 +52,30 @@ def cap_max_cell_size(CSX, mesh: MeshSpec, targets: MeshTargets) -> None:
     easyMesh sizes the AIR cells from ``target_frequency`` and then expands the
     PML region (``PML_8``) by ~1.27x, which can push the absorbing-region cells
     just past ``lambda(f_max)/10``; the mesh validator then aborts the whole run.
-    Splitting the oversized cells (``SmoothMeshLines``) keeps the mesh valid
-    without touching the preset's characteristic air cellsize.
+    Only the oversized cells are split, and the grading next to them restored
+    (lines are only added); float-noise duplicate lines are merged.  CSXCAD's ``SmoothMeshLines`` is not used: once one
+    cell is too large it re-smooths the whole axis and halves every cell that
+    sits at the max size, i.e. it doubles the air grid.
     """
+    import numpy as np
+
+    from app.meshing.stl_planes import dedupe_lines, enforce_grading, split_oversized
+
     grid = CSX.GetGrid()
     max_cell = float(targets.max_cell_units)
-    # CSXCAD needs ratio > 1 (1.0 raises with an empty message -> the oversized
-    # PML cell would stay and the validator aborts the run with cell_too_large).
     ratio = float(mesh.effective_max_grading_ratio())
-    for axis in "xyz":
+    for i, axis in enumerate("xyz"):
         try:
-            grid.SmoothMeshLines(axis, max_cell, ratio)
+            raw = np.asarray(grid.GetLines(i), dtype=float)
+            lines = dedupe_lines(raw)  # SmoothMeshLines used to merge these
+            if lines.size < 2:
+                continue
+            new = split_oversized(lines, max_cell, ratio)
+            if new.size != lines.size:
+                new = enforce_grading(new, ratio, max_cell)
+            elif lines.size == raw.size:
+                continue
+            grid.SetLines(i, new)
         except Exception as e:  # noqa: BLE001 — never fail a run on the cap
             print(f"  max-cell cap ({max_cell:.4g}) skipped on {axis}: {e!r}")
 
@@ -399,6 +412,39 @@ def generate_mesh(
     # (they work on the full grid, as the preview shows it) and before the
     # face-plane check (which must see the grid openEMS will use).
     _apply_symmetry(CSX, boundary, ports, setup)
+    # Final grading pass on the grid openEMS will use: re-space the automatic
+    # lines between two fixed lines where the passes above left a jump above
+    # the grading ratio (never a smaller cell, never a moved fixed line).
+    if protected is not None:
+        try:
+            from app.meshing.grading import apply_final_grading
+
+            _fixed = {ax: list((protected or {}).get(ax) or []) for ax in "xyz"}
+            _manual_all = getattr(mesh, "manual_mesh_lines", None)
+            if isinstance(_manual_all, dict):
+                for _axis in "xyz":
+                    for _v in _manual_all.get(_axis) or []:
+                        try:
+                            _fixed[_axis].append(float(_v))
+                        except (TypeError, ValueError):
+                            continue
+            # off-grid edges to keep: everything but imported-solid vertices
+            # (and NF2FF/dump boxes) - the face-plane setup lists exactly those
+            _edges = None
+            if stl_planes and isinstance(stl_planes.get("protected"), dict):
+                _edges = {
+                    ax: list(stl_planes["protected"].get(ax) or []) for ax in "xyz"
+                }
+            graded = apply_final_grading(CSX, mesh, targets, _fixed, _edges)
+            if graded:
+                print(
+                    "  final grading: "
+                    + ", ".join(f"{k} {v} interval(s)" for k, v in sorted(graded.items()))
+                    + " re-spaced"
+                )
+            setup["final_grading"] = graded
+        except Exception as e:  # noqa: BLE001 — never fail a run on grading
+            print(f"  final grading skipped: {e}")
     # A grid line exactly on a flat face of a solid with an opening (a guide
     # through a plate): CSXCAD may classify the opening on that plane as metal,
     # an invisible PEC sheet across the guide. Detected by sampling; the line is

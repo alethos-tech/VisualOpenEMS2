@@ -146,7 +146,9 @@ def validate_mesh(
                     f"(lambda_min/10..15)",
                 )
             )
-        if st["worst_grading"] > max_grading:
+        # CSXCAD stores the lines as float32: a spacing graded at exactly the
+        # limit reads back a few 1e-7 above it
+        if st["worst_grading"] > max_grading * (1.0 + 1e-4):
             report.issues.append(
                 Issue(
                     "warning",

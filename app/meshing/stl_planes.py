@@ -14,8 +14,9 @@ script alike, see :func:`app.meshing.easy_wrapper.generate_mesh`):
 * planes closer than ``min_sep`` collapse to one line (a 4 µm CAD sliver must
   not set the global timestep);
 * auto lines that would leave a sliver cell next to a new plane are dropped;
-* ``CSXCAD.SmoothMeshLines`` then re-grades the axis (max cell, grading ratio)
-  around the new lines.
+* cells above the max cell size are split and the grading around the new
+  lines is restored (:func:`split_oversized`, :func:`enforce_grading`); cells
+  that are already within both limits are never touched.
 
 The face-plane lines are authored coordinates (``coord_diag.source_coordinates``
 already lists every STL vertex), so the later repair pass keeps them.
@@ -160,8 +161,13 @@ def _fill_cell(
         if rest < step / ratio:
             # the last step would leave a sliver: split what is left in two,
             # but only when both halves stay at least as large as the floor
-            if 0.5 * gap >= floor * (1 - 1e-9):
-                (left if grow_left else right).append(lo + 0.5 * gap)
+            # and within the ratio of both neighbours - otherwise the next
+            # cell over gets the same 2:1 jump and the split cascades through
+            # a whole uniform run (every cell halved)
+            half = 0.5 * gap
+            big = max([v for v in (sl, sr) if v is not None] or [0.0])
+            if half >= floor * (1 - 1e-9) and half * ratio >= big * (1 - 1e-9):
+                (left if grow_left else right).append(lo + half)
             break
         if grow_left:
             lo += step
@@ -192,7 +198,7 @@ def enforce_grading(
     grow from, so the min-cell floor and the timestep are unchanged.  Lines are
     only added, never moved; a jump that cannot be improved is left as is.
     """
-    arr = np.unique(np.asarray(lines, dtype=float))
+    arr = dedupe_lines(lines)
     if arr.size < 3 or ratio <= 1.0:
         return arr
     cap = float(max_res) if max_res else float(np.max(np.diff(arr)))
@@ -223,18 +229,79 @@ def enforce_grading(
     return arr
 
 
-def _smooth(lines: np.ndarray, max_res: float, ratio: float) -> np.ndarray:
-    """Cap cells at ``max_res`` (SmoothMeshLines), then fix grading jumps."""
-    arr = np.unique(np.asarray(lines, dtype=float))
-    try:
-        from CSXCAD.SmoothMeshLines import SmoothMeshLines
+#: a cell counts as oversized only above ``max_res * (1 + tol)``: CSXCAD keeps
+#: grid lines in float32, so a cell of exactly the max size reads back a hair
+#: larger and must not be split
+_OVERSIZE_TOL = 1e-4
 
-        out = np.unique(np.asarray(SmoothMeshLines(arr, max_res, ratio), dtype=float))
-        if out.size >= arr.size:
-            arr = out
-    except Exception:  # noqa: BLE001 — keep the unsmoothed grid
-        pass
-    return enforce_grading(arr, ratio, max_res)
+
+#: lines closer than this (relative to the coordinate) are one line.  easyMesh
+#: can emit the same coordinate twice (4e-16 mm apart); CSXCAD's
+#: SmoothMeshLines merged those silently, the passes here must do it explicitly
+#: or the zero cell becomes the grading reference (and the time step).
+_DUP_REL_TOL = 1e-9
+
+
+def dedupe_lines(lines: Sequence[float]) -> np.ndarray:
+    """Sorted unique lines with float-noise duplicates merged (first one kept)."""
+    arr = np.unique(np.asarray(lines, dtype=float))
+    if arr.size < 2:
+        return arr
+    tol = _DUP_REL_TOL * np.maximum(1.0, np.abs(arr[1:]))
+    keep = np.concatenate([[True], np.diff(arr) > tol])
+    return arr[keep]
+
+
+def split_oversized(
+    lines: Sequence[float], max_res: float, ratio: float | None = None
+) -> np.ndarray:
+    """Split every cell larger than ``max_res``; cells within it stay as they are.
+
+    Unlike ``CSXCAD.SmoothMeshLines`` this never touches a cell that is within
+    the limit.  SmoothMeshLines re-smooths the whole axis as soon as one cell is
+    too large and halves every cell that sits at the max size, so one merged
+    cell next to a face plane doubled the air grid of a whole axis (measured on
+    a corrugated horn: 1.21 M instead of 0.62 M cells).  Float-noise duplicate
+    lines are merged first (:func:`dedupe_lines`).
+
+    With ``ratio`` an oversized cell is filled with a ramp graded against its
+    two neighbours (a 100 mm guide section next to 0.3 mm port cells becomes
+    0.35, 0.5, 0.8, 1.0 ... instead of 1.0 cells next to 0.3); without it, or
+    when no ramp fits, it is split into equal parts.
+    """
+    arr = dedupe_lines(lines)
+    if arr.size < 2 or not max_res or max_res <= 0:
+        return arr
+    limit = float(max_res) * (1.0 + _OVERSIZE_TOL)
+    d = np.diff(arr)
+    if float(d.max()) <= limit:
+        return arr
+    extra: list[float] = []
+    for j, (a, cell) in enumerate(zip(arr[:-1], d)):
+        if cell <= limit:
+            continue
+        n_eq = int(np.ceil(cell / float(max_res) - _OVERSIZE_TOL))
+        parts = None
+        if ratio and ratio > 1.0:
+            from app.meshing.grading import graded_cells
+
+            left = min(float(d[j - 1]), float(max_res)) if j > 0 else None
+            right = min(float(d[j + 1]), float(max_res)) if j + 1 < d.size else None
+            floor = min(v for v in (left, right, float(max_res)) if v)
+            for n in range(n_eq, n_eq + 40):
+                parts = graded_cells(float(cell), n, left, right, float(ratio), float(max_res), floor)
+                if parts is not None:
+                    break
+        if parts is None:
+            extra.extend(float(a) + cell * np.arange(1, n_eq) / n_eq)
+        else:
+            extra.extend(float(a) + np.cumsum(parts)[:-1])
+    return np.unique(np.concatenate([arr, np.asarray(extra, dtype=float)]))
+
+
+def _smooth(lines: np.ndarray, max_res: float, ratio: float) -> np.ndarray:
+    """Split cells above ``max_res`` (graded), then fix the jumps (adds only)."""
+    return enforce_grading(split_oversized(lines, max_res, ratio), ratio, max_res)
 
 
 def insert_planes(
@@ -250,23 +317,35 @@ def insert_planes(
     Domain ends stay fixed and planes outside the domain are ignored.  An
     existing line within ``min_sep`` of a plane is replaced by the plane unless
     it is protected (a port face, a manual line ...); a plane within ``min_sep``
-    of a protected line is represented by that line.
+    of a protected coordinate is represented by that coordinate.
+
+    ``protected`` are coordinates that become grid lines anyway (ports, manual
+    lines).  One that is not on the grid yet is inserted here in place of the
+    plane: the port alignment would add it later and leave a sliver next to an
+    automatic line that this pass would otherwise have removed (a 0.038 mm cell
+    at a waveguide wall, the time step of the whole run).
     """
-    arr = np.unique(np.asarray(lines, dtype=float))
+    arr = dedupe_lines(lines)
     if arr.size < 2 or min_sep <= 0:
         return arr, []
     lo, hi = float(arr[0]), float(arr[-1])
     prot = np.asarray(sorted(float(v) for v in protected), dtype=float)
     prot = prot[(prot > lo) & (prot < hi)] if prot.size else prot
 
+    def _on_grid(v: float) -> bool:
+        return bool(np.min(np.abs(arr - v)) <= _SAME_REL_TOL * max(1.0, abs(v)))
+
     inside = [p for p in merge_close(planes, min_sep) if lo + min_sep <= p <= hi - min_sep]
     new: list[float] = []
     for p in inside:
-        if prot.size and np.min(np.abs(prot - p)) < min_sep:
-            continue
-        if np.min(np.abs(arr - p)) <= _SAME_REL_TOL * max(1.0, abs(p)):
+        if prot.size:
+            k = int(np.argmin(np.abs(prot - p)))
+            if abs(float(prot[k]) - p) < min_sep:
+                p = float(prot[k])  # the protected coordinate stands for the plane
+        if _on_grid(p):
             continue  # already on the grid (up to float32 rounding)
         new.append(p)
+    new = sorted(set(new))
     if not new:
         return arr, []
     planes_arr = np.asarray(new, dtype=float)
@@ -334,10 +413,12 @@ def apply_stl_face_planes(
 def stl_plane_setup(project: Any, primitives, manual_lines=None) -> dict | None:
     """``{"planes", "protected"}`` for :func:`apply_stl_face_planes`, or None.
 
-    ``protected`` are the authored coordinates of everything *except* the
-    imported solids (ports, dumps, NF2FF, boxes, manual lines): those outrank a
-    face plane that lands within ``min_sep`` of them.  Shared by the preview
-    build and the solver script so both produce the same grid.
+    ``protected`` are the authored coordinates that become grid lines anyway
+    (ports, boxes and other primitives, manual lines): those outrank a face
+    plane that lands within ``min_sep`` of them.  NF2FF and dump boxes are left
+    out: they do not need a line, and a solid face next to one must keep its
+    own.  Shared by the preview build and the solver script so both produce
+    the same grid.
     """
     if str(getattr(getattr(project, "mesh", None), "coord_system", "cartesian")) == "cylindrical":
         return None
@@ -357,9 +438,10 @@ def stl_plane_setup(project: Any, primitives, manual_lines=None) -> dict | None:
     except Exception:  # noqa: BLE001 — symmetry is optional here
         pass
     sources = source_coordinates(project, primitives, manual_lines)
+    no_line = ("stl:", "nf2ff", "dump:")
     protected = {
         ax: sorted(
-            {float(v) for v, tag in sources.get(ax, []) if not str(tag).startswith("stl:")}
+            {float(v) for v, tag in sources.get(ax, []) if not str(tag).startswith(no_line)}
         )
         for ax in _AXES
     }
