@@ -11,91 +11,451 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 `MAJOR.MINOR.PATCH` follows SemVer strictly (`MAJOR` for breaking changes,
 `MINOR` for features, `PATCH` for fixes).
 
-## [Unreleased]
+## [0.24.3] - 2026-12-13
 
 ### Added
 
-- **Native CST import (`.cst`, CST 2020 and later).** File → Import CST
-  Studio → *.cst project…* reads the project directly: the container is
-  unpacked, the modelling history gives units, frequency range, background,
-  boundaries, CST mesh settings, ports, parameter-driven translations,
-  materials and CST bricks, and the embedded STEP geometry is tessellated with
-  FreeCAD with its CST solid names restored. The result goes through the same
-  dialog and merge as an export package. A new tab, *Read from .cst*, lists
-  every value with its provenance: read, assumed (orange), missing from the
-  file (grey) or not taken over (red). Assumptions: CST 'open' boundaries
-  become PML_8, solids without a material become PEC, zero-thickness CST port
-  planes get a length of a quarter of the picked solid's depth (at most
-  0.5 mm) pointing into that solid, and ports become 2-D mode-solver ports
-  with the first one excited. The CST mesh density and mesh lines are not
-  stored in a `.cst` and are reported as such. Pre-2020 (OLE) files are
-  refused with a clear message.
-- FreeCAD is now also found in per-user installs
-  (`%LOCALAPPDATA%\Programs\FreeCAD*`) and any `Program Files\FreeCAD*`
-  version, when the configured path does not exist.
+- **Per-port S-parameter reference.** The Port dialog has a new **S-param
+  reference** field: *Auto* (openEMS' own default), *Port resistance*
+  (R / `Feed_R`) or *Fixed value* (e.g. 50 Ω). `sparams.json` and the
+  Touchstone header record the excited port's reference; the run log warns
+  when several ports use different reference impedances.
 
-- **Symmetry planes** in Simulation parameters (CST-style): per axis None,
-  PEC (electric wall) or PMC (magnetic wall) at a chosen coordinate. The mesh
-  build cuts the domain at the plane (the plane becomes the first grid line and
-  the min face takes the wall), checks the geometry against its mirror image
-  and the ports against the cut, and the NF2FF box mirrors the cut face with
-  the port power scaled to the full structure. Verified on a straight dog-bone
-  guide, quarter model (PMC x = 0, PEC y = 0) against the full model: S21
-  0.00 dB in both, S11 within the -30 dB mesh floor, 3.8x fewer cells
-  (`app/meshing/symmetry.py`). Each mode-solver waveguide port checks the
-  wall against its solved mode (E normal to the plane: PEC, E in the plane:
-  PMC) and the run stops before the FDTD solve when it does not fit: PEC on
-  x = 0 of the dog-bone guide had cut the mode off (S11 +0.5 dB, S21 -28 dB).
-- **Small-cell warning** after the mesh repairs: a cell below the requested
-  minimum that the repair may not widen (one of its lines is a manual line or
-  an authored coordinate) is now named in the build log with the lines that
-  hold it and the resulting CFL time step. A manual line 2.6 um from another one
-  had made a gap-study run ten times slower without any message
-  (`held_small_cells` in `app/meshing/repair.py`).
-- **Popup screen guard** on mixed-DPI desktops: combo lists and menus could
-  open with the other screen's scale (items 2.5x too large and clipped). Each
-  popup is now moved to the screen it opens on before it is drawn
-  (`app/ui/popup_screen_guard.py`, installed in `app/main.py` only when the
-  screens differ in scale).
-- **Face-plane sheet check** in every mesh build (preview and solver script):
-  a grid line exactly on a flat face of an STL solid with an opening could make
-  CSXCAD classify the opening on that plane as metal - an invisible PEC sheet
-  across a waveguide (measured: S21 -9 dB instead of 0 dB on a dog-bone plate
-  stack). The build samples each face plane through CSXCAD, moves an affected
-  line 1e-3 of a cell off the face (removes it only if that fails) and logs a
-  WARNING (`app/meshing/face_plane_sheets.py`).
-- **easyMesh PML cells** now take the user's max cell size: they used to take
-  the coarse preset air cell, which after the max-cell split added about 2 mm
-  of unrequested air on every PML side (patch in the bundled
-  `easyMesh/meshProcessing.py`). easyMesh's `metal_edge` no longer crashes with
-  `IndexError` on STEP/STL polyhedra (patch in `easyMesh/geometryUtils.py`).
+### Changed
 
-- **Grouped mesh repair** (Mesh → Critical cells → "Repair all open regions
-  (grouped)…"): plans one repair of every open, repairable critical cell,
-  merges the marks of an axis that share grading room, previews the
-  whole-mesh timestep and runtime, and stores one replayable rule per region.
-  Floor "auto (per region)" keeps each region's local rule. Stored rules with
-  `expand: 0` now replay as written instead of being widened to 1.
+- **MSL S-parameters now default to openEMS' extracted line impedance.**
+  `CalcPort` is called without `ref_impedance` for MSL ports; `Feed_R` remains
+  the line termination but no longer overrides the S-parameter reference.
+  This matches openEMS' `CalcPort`/ports documentation. A 50 Ω line with
+  `Feed_R=50` is unchanged; existing projects without the new field use
+  *Auto*.
+- **Port help and the DE/EN guides** now describe the per-type references
+  consistently: lumped/curve use R by default, MSL/coax/stripline/CPW use
+  the extracted line impedance and waveguide ports the analytic wave
+  impedance.
 
-- **CST-style waveguide port with a 2-D mode solver** (port type
-  `waveguide`, openEMS 0.37):
-  - **The face**: draw the port face over the end of any guide. It may be
-    larger than the opening; metal in the face is excluded.
-  - **The solve**: a finite-volume eigen-solver finds the TE and TM modes of
-    the opening and orders them by cut-off. openEMS feeds the selected mode
-    from HDF5 mode files.
-  - **The check**: *Build Mesh* and every run write `port_modes/<port>_modes.png`
-    and `.json`, a mode overview like CST's. The log warns about a mode below
-    cut-off and about further propagating modes.
-  - **Accuracy**: S-parameters use the exact TE/TM wave impedance (including a
-    dielectric fill), and are power-normalised between ports of different
-    cross-section.
-  - **Dialog**: new **Mode number** and **Mode solver cell** fields.
-  - **New preset**: *WR62 Waveguide, CST-style Mode-Solver Ports*.
-  - **Docs**: `docs/WAVEGUIDE_MODE_PORT_EN.md`.
-  - **Tests**: closed-form cut-off tests in `tests/test_wg_modes.py`, and an
-    FDTD comparison against the analytic rectangular port on x, y and z in
-    `tests/waveguide_mode_port_smoke.py`.
+- **Viewer colour entries moved one level up.** The *Viewer colours* submenu
+  was removed; **Field Viewer…**, **3D Design…**, **3D Antenna Pattern…** and
+  **Mesh-Viewer…** are now direct entries under *Settings → Viewer settings*.
+- **Colour dialogs consolidated.** The separate *Viewer settings…* entry is
+  gone. *Field Viewer…* now opens the full Field Viewer settings dialog with
+  the tabs **Colours**, **Viewer**, **Colour Scale** and **Mouse**; the former
+  *Colour* options were merged into **Colour Scale**, and the 3D Design,
+  3D Antenna Pattern and Mesh-Viewer entries remain single-view dialogs.
+  Preview/Cancel/Save, reset and pop-out mirroring are unchanged.
+
+## [0.24.2] - 2026-12-12
+
+### Changed
+
+- **Mesh colours moved into Viewer colours and renamed Mesh-Viewer.** The
+  *Mesh colours* tab was removed from *Viewer settings…* and now lives as the
+  **Mesh-Viewer…** entry under *Settings → Viewer settings → Viewer colours*.
+- The Mesh-Viewer page contains the 2D Mesh Viewer overlay colours
+  (grid/domain/NF2FF/ports/critical cells), the critical-cell threshold and the
+  3D Design mesh-plane colour/opacity. The 3D Design mesh-plane opacity is now
+  persisted in `app_settings.json` (`design_mesh_opacity`).
+- The Viewer settings dialog now has four tabs: *Viewer*, *Colour*,
+  *Colour bar* and *Mouse*.
+
+## [0.24.1] - 2026-12-12
+
+### Changed
+
+- **Viewer colours is now a submenu of Viewer settings.**
+  *Settings → Viewer settings* contains *Viewer settings…* and the
+  *Viewer colours* submenu with separate entries for **Field Viewer…**,
+  **3D Design…** and **3D Antenna Pattern…**. Each entry opens the palette
+  dialog on the matching tab instead of showing one combined top-level item.
+
+### Added
+
+- **Opacity and transparency per VTK viewer.** Each palette page now has an
+  *Opacity / transparency* section:
+  - Field Viewer: geometry ghost opacity and field-surface transparency.
+  - 3D Design: global geometry opacity and domain/NF2FF overlay transparency.
+  - Antenna Pattern 3D: surface opacity, wireframe transparency and reference
+    grid transparency.
+  The values are stored with the colours in `app_settings.json`, applied live
+  by Preview, restored by Cancel and mirrored to pop-outs.
+
+## [0.24.0] - 2026-12-12
+
+### Added
+
+- **Viewer colours for all VTK windows.** *Settings → Viewer colours…* edits
+  the palettes of the Field Viewer, the 3D Design tab and the Antenna Pattern
+  3D view (including their pop-outs) separately:
+  - Field Viewer: background, geometry ghosts/edges, X/Y/Z axes and ruler,
+    field outline and colour-bar text/title.
+  - 3D Design: background, axes, axis origin, domain/NF2FF/port frames and the
+    selection outline.
+  - Antenna Pattern 3D: gradient background, reference grid, wireframe, peak
+    marker, colour-bar text/title, viewer title and orientation-axis colours.
+- The dialog has a reset button per tab and a live **Preview**; **Cancel**
+  restores the palette from when the dialog was opened, **Save** persists it
+  in `app_settings.json`. The 2D Mesh Viewer overlays keep their existing
+  *Settings → Viewer settings… → Mesh colours* page.
+- The old `Settings → Settings…` entry is now **General Settings…**, removing
+  the duplicated wording in the menu.
+
+## [0.23.3] - 2026-12-12
+
+### Added
+
+- **MCP controls in Settings (off by default).** *Settings → MCP (AI control)*
+  now has a master switch for the optional MCP server and a separate switch for
+  the loopback live bridge. Both are disabled unless the user opts in.
+  `python -m app.mcp` refuses to start while the master switch is off;
+  `--force` remains a development/tutorial override. Changes apply immediately
+  when the dialog is saved.
+- **Visible MCP state.** While the live bridge is listening, a red **MCP
+  ACTIVE** badge appears in the status bar, `[MCP ACTIVE]` is added to the
+  window title and the Settings menu shows *MCP: ACTIVE* (click it to open the
+  dialog). The settings dialog also shows the current bridge state.
+- German/English user guides, built-in Help, README and the MCP integration
+  docs describe the opt-in switch, the visible indicator and the server gate.
+
+### Changed
+
+- **No blind NF2FF change before the run.** Run Simulation no longer fits the
+  NF2FF box automatically before the pre-run dialog. The exact repair plan is
+  computed first, logged, and shown in the dialog; **nothing changes unless
+  *Apply fixes and continue* is chosen**. The dialog's default button is now
+  *Continue anyway*, which runs with the settings exactly as they are.
+- An NF2FF box that cuts into the geometry, or has invalid start/stop
+  coordinates, is now a fixable pre-run finding. The repair fits the box to
+  the geometry plus the configured air margin, updates the centre to the new
+  box centre and leaves the mesh untouched. A positive clearance below λ/4 is
+  still reported only, because it needs a larger air margin or Antenna mode
+  plus Build Mesh.
+- The pre-run dialog lists the exact before/after values of every planned
+  change instead of a generic repair label; *Ask before starting* remains the
+  default mode.
+
+## [0.23.2] - 2026-12-12
+
+### Added
+
+- **Pre-run simulation check.** Before Run Simulation the GUI now looks for
+  settings that can hide the antenna pattern: too few timesteps, fewer than
+  three excitation periods, an NF2FF box inside the reactive near field and an
+  NF2FF reference centre away from the box centre. The warning dialog offers
+  **Continue anyway**, **Apply fixes and continue** (raises NrTS to the
+  mesh/sweep recommendation and centres the NF2FF box) and **Abort**; Abort
+  leaves the project and the previous run untouched.
+- **Selectable behaviour.** *Simulation Parameters → Pre-run checks* provides
+  *Ask before starting* (default), *Abort on problems*, *Warn in log and
+  continue* and *Ignore*. The choice is stored in the project
+  (`sim.run_check_mode`); the dialog can remember "warn only" for the project.
+- The check uses the built mesh timing when available (three periods of the
+  excitation and `suggested_nr_ts`, floored at 150,000 and capped at the
+  timestep maximum); without a mesh build it falls back to 150,000.
+- A too-small NF2FF clearance is reported with the concrete remedy (larger air
+  margin or Antenna simulation mode plus Build Mesh) but never changed
+  silently, so the gate cannot trigger an unexpected mesh rebuild.
+- German/English user guides, built-in Help and the changelog document the new
+  option and dialog.
+
+### Changed
+
+- The previous "max_timesteps below 150000" log warning moved into the
+  pre-run check and no longer prints on every run when the option is set to
+  *Ignore*.
+- The watchable GUI tutorial sets its deliberate 300-step demo project to
+  *Warn in log and continue*, so the bridge-driven run is not blocked by the
+  interactive dialog; the warnings remain visible in the solver log.
+
+## [0.23.1] - 2026-12-12
+
+### Added
+
+- **MCP tutorial project.** A real 2.45 GHz FR4 patch project created through
+  the MCP server (`examples/mcp_tutorial`), with a reproducible stdio client,
+  a short 300-step example run and German/English walkthroughs
+  (`docs/MCP_TUTORIAL_DE.md` / `docs/MCP_TUTORIAL_EN.md`).
+- **Watchable GUI tutorial.** `run_gui_tutorial.py` drives the running GUI over
+  the live bridge: open project, Build Mesh, Run Simulation, commit staged
+  results and show the Mesh/S-parameter tabs. The bridge gained explicit,
+  token-protected actions for these steps.
+- Double-click launchers `run_tutorial.bat` and `run_gui_tutorial.bat` for the
+  headless and GUI tutorials; without arguments they use the fast `--reset`
+  path and pass further options through.
+- The Help archive now includes the tutorial project and scripts.
+
+## [0.23.0] - 2026-12-11
+
+### Added
+
+- **MCP prototype.** Optional headless MCP server (`app/mcp`,
+  `python -m app.mcp`) with the full seventeen-tool catalogue: project
+  create/open/read/patch (including read-only projects), STL/OBJ/STEP/FCStd/
+  CST/Gerber/KiCad import, structural/build mesh validation,
+  automatic/manual mesh refinement, asynchronous openEMS runs and sweeps with
+  status/cancellation, setup-only CSX/mesh builds without a solver, persistent
+  job records across server restarts (including runs committed just before a
+  crash), result summaries from `sparams.json` or Touchstone-only runs,
+  automatic cleanup of old uncommitted setup staging folders,
+  Touchstone/CSV/JSON/PNG/report export and deterministic run diagnosis, a
+  loopback-only live GUI bridge with status, live open, automatic reload,
+  unsaved-state snapshots and in-memory patches, cited local knowledge search
+  over OpenEMS/VisualopenEMS sources, optional streamable-HTTP/SSE transports,
+  an isolated `.venv-mcp`, a launcher and German/English guides.
+
+### Fixed
+
+- `project.results` metadata (`status`, `run_id`, `label`, `kind`, `created`)
+  is no longer rewritten as a filesystem path when a project is loaded, so a
+  setup-only run still reports status `setup` after reopening.
+- The built-in Touchstone fallback writer (used when scikit-rf is unavailable)
+  now writes a valid `MA` header and the correct column-major S-parameter
+  values instead of reusing a stale row index.
+- Markdown → DOCX/ODT guide generation keeps table header rows and assigns
+  sensible column widths instead of wrapping long tool names mid-word.
+
+## [0.22.0] - 2026-12-11
+
+### Added
+
+- **Independent 3D antenna pop-out.** The 3D pattern can be opened in its own
+  VTK window while the tab stays live. It uses a second renderer (no QVTK
+  reparenting) and mirrors frequency, 3D field, colormap, radius mapping,
+  dBi window, graticule/wireframe and camera/zoom in both directions. Closing
+  the window restores the normal pop-out button; loading another result closes
+  the 3D window.
+- The 3D pop-out uses FXAA without MSAA, which keeps multiple VTK windows
+  stable on Windows; the antenna smoke now covers the independent window and
+  its state mirroring.
+
+## [0.21.6] - 2026-12-10
+
+### Changed
+
+- **Larger 3D orientation axes.** The VTK corner triad is about twice as
+  large, uses cylinder shafts and 18-pt x/y/z labels, so the antenna
+  orientation stays readable in the 3D pattern view.
+
+## [0.21.5] - 2026-12-10
+
+### Changed
+
+- **3D toolbar cleanup.** In the VTK 3D view, the Matplotlib Home button now
+  resets the 3D camera and zoom, and the Save button exports a
+  high-resolution PNG. The Matplotlib-only Back/Forward/Pan/Zoom/Subplots/
+  Customize buttons are hidden there and return when a 2D plot is selected.
+
+## [0.21.4] - 2026-12-10
+
+### Changed
+
+- **3D antenna navigation.** The right mouse button no longer dollies/zooms
+  the VTK pattern; a short right-click opens the antenna analysis dialog
+  again. The mouse wheel and the `+` / `-` keys zoom the parallel-projection
+  camera, and the zoom survives colormap, field and quality redraws. The View
+  presets reset the zoom to the fitted view.
+
+## [0.21.3] - 2026-12-10
+
+### Fixed
+
+- **Duplicate 3D orientation axes.** The `vtkOrientationMarkerWidget` is now
+  created once per VTK view instead of on every redraw. Previously each
+  redraw left another overlay renderer in the interactor, so several x/y/z
+  triads piled up in the corner. The renderer count now stays constant when
+  changing the colormap, field, radius mapping or quality.
+
+## [0.21.2] - 2026-12-10
+
+### Fixed
+
+- **High-DPI VTK fill.** `_vtk_fit_window` no longer calls
+  `vtkRenderWindow.SetSize` with Qt logical pixels. At 125 % scaling this
+  shrank the QVTK child to 80 % of the page and left the previous 2D plot
+  visible around it. Qt now sizes the widget in logical pixels and QVTK
+  applies the device pixel ratio itself. The VTK page also has an opaque
+  background, so no stale 2D paint can show through during layout.
+
+## [0.21.1] - 2026-12-10
+
+### Fixed
+
+- **3D-to-2D page switch.** Switching from the VTK 3D pattern to a 2D plot
+  now hides the 3D toolbar group (the embedded controls are driven by
+  `QToolBar` actions, so hiding the container alone was overridden) and tears
+  the native VTK window down without reparenting it. No stale VTK surface,
+  colour bar or 3D control can remain over a 2D plot, and a later 3D view
+  recreates the VTK scene normally.
+
+## [0.21.0] - 2026-12-10
+
+### Changed
+
+- **VTK 3D antenna pattern.** The 3D pattern now uses a dedicated VTK render
+  window: a fine sphere, smooth Gouraud shading, true key/fill/rim lighting,
+  MSAA/FXAA, a readable scalar bar, an orientation marker and high-resolution
+  PNG export. The Matplotlib 3D view remains the fallback on headless or
+  no-OpenGL systems. The 3D pattern stays in the tab when the graph is popped
+  out; 2D plots can still be popped out.
+
+## [0.20.2] - 2026-12-09
+
+### Fixed
+
+- **Marker list across files.** Every marker now lists the value for every
+  visible trace of every loaded file that covers the marker frequency, not
+  only the active file. Rows include the file name; the reference/delta
+  columns apply to the active file, and the reference dataset's normal rows
+  are skipped (its values appear as the active rows' ref/delta).
+
+## [0.20.1] - 2026-12-09
+
+### Fixed
+
+- **Trace checkboxes in Files & traces** now sync reliably. A wrong
+  `QListWidgetItem.setCheckState(0, …)` call could raise and leave the marker
+  source stale, so checkboxes sometimes appeared dead and the marker list
+  showed only the first trace. Active traces/files can now be hidden like any
+  other row.
+- **Marker list** shows every visible trace of the active file again.
+
+### Added
+
+- Mouse wheel over a Smooth % cell changes it in 0.1 % steps; the Smooth all
+  visible… and context-menu dialogs use 0.1 % steps too.
+
+## [0.20.0] - 2026-12-09
+
+### Added
+
+- **Curve-centric multi-file S-parameter viewer.** The S-Params tab now has a
+  Files & traces tree for up to four files. Each file expands into its
+  S-parameters; every trace has its own **Smooth %** (0 = raw), and one trace
+  is active for markers, cursor, Q analysis and export. The other files stay
+  visible as comparison curves with their own colours and line styles.
+- **Reference as a file role.** Right-click a file → Set as reference; Delta
+  compares the active file with it. Port mapping and comparison exports stay.
+- **Smooth all visible…** sets one smoothing percentage for every visible
+  trace.
+
+### Changed
+
+- The separate overlay list, trace list and Smooth… dialog are replaced by the
+  Files & traces tree. Files are peers (no current/overlay split); markers,
+  Q/resonance and exports still use the active file. Per-trace smoothing is
+  edited directly in the tree.
+
+## [0.19.0] - 2026-12-09
+
+### Added
+
+- **Per-trace smoothing in the S-Params viewer.** The Smooth percentage now
+  applies only to the traces ticked in the new **Smooth…** dialog next to the
+  trace list; unticked traces stay raw in the plot, markers, Smith chart,
+  Q/resonance analysis, reference/delta overlays and overlay files. The trace
+  header shows the scope (all, none or 3/16). All traces are smoothed by
+  default, so the previous behaviour is unchanged until a trace is unticked.
+
+## [0.18.2] - 2026-12-09
+
+### Fixed
+
+- **Zoom and pan in the S-Params viewer.** Marker clicks are now ignored while
+  the Matplotlib zoom or pan tool owns the mouse, so the zoom rectangle is no
+  longer cancelled by a marker redraw; the cursor readout also pauses. Adding,
+  hiding, deleting or clearing markers keeps the current zoom instead of
+  jumping back to the full band.
+
+## [0.18.1] - 2026-12-09
+
+### Fixed
+
+- **Overlay selection without Ctrl-click.** The new **Overlays…** button opens
+  a checkbox list of the S-parameter files in the current folder (with a
+  Browse… button for other folders), so several `.s1p` files can be ticked
+  directly. It is reachable from the Loaded files header, the Overlays box and
+  Compare ▾; the Open dialog still accepts a multi-selection.
+
+## [0.18.0] - 2026-12-09
+
+### Added
+
+- **Multiple S1P overlays in the S-Params viewer.** Select several `.s1p`
+  files at once in the Open dialog (or use Compare ▾ → Add overlay file(s)…):
+  the first becomes the current trace and the others are drawn as coloured
+  overlays with their file names in the legend. The Overlays list ticks files
+  on/off, Remove drops one and Clear overlays removes all. Overlays keep their
+  own frequency grid, follow the display smoothing and are hidden while Delta
+  is active; markers, Q/resonance analysis and exports continue to use the
+  current file.
+
+## [0.17.1] - 2026-12-09
+
+### Fixed
+
+- **S-parameter smoothing no longer cancels delay-rippled traces.** The moving
+  average now smooths |S| in dB and the unwrapped phase separately instead of
+  averaging the complex values. On a delay-dominated S11 (e.g. a long cable,
+  4001 points, 1 % aperture) the complex average dropped the whole trace by up
+  to 20 dB and erased the resonance dip; the level and the shape now stay in
+  place. The Smooth control also offers 0.5 % steps for finer apertures.
+
+## [0.17.0] - 2026-12-09
+
+### Added
+
+- **S-parameter display smoothing.** The S-Params viewer has a **Smooth**
+  control (0–50 %, 0 = raw) that applies a centred moving average over the
+  loaded frequency points. It affects the plotted traces, markers, Smith chart
+  and Q/resonance analysis, while exported Touchstone/CSV/ASCII data stays
+  raw. The pop-out graph has the same control and stays in sync with the tab.
+
+## [0.16.1] - 2026-12-09
+
+### Fixed
+
+- **Automatic NF2FF fitting for generated/headless runs.** A freshly generated
+  project could keep the 2 mm model-default NF2FF box; on a large structure
+  (e.g. a 1 m dipole) that snaps to a single grid line and produces a
+  degenerate zero-area NF2FF surface. With `nf2ff.box_mode = "auto"`, the
+  generated `project_run.py` now fits the box to the geometry envelope and the
+  configured margin before building it, matching the GUI action. The new
+  `nf2ff_auto_fit()` helper is covered by tests for the geometry envelope,
+  margin and empty-geometry case.
+
+## [0.16.0] - 2026-12-09
+
+### Added
+
+- **Optional AI add-on.** The base executable is now AI-free: no OpenCode
+  backend, no AI dock/dialogs and no PyMuPDF/pypdf. AI features are installed
+  separately from `VisualopenEMS_AI_v<version>.zip` via **AI → Install AI
+  add-on…** and stored in `plugins/ai` next to the EXE. The add-on is
+  version-checked and can be removed by deleting that folder. The base
+  application starts without network access or AI code; the deterministic
+  error assistant is part of the add-on.
+- **AI add-on help** and installation/removal notes, including checksum
+  verification and the in-process security boundary.
+
+### Changed
+
+- AI is disabled by default (`ai_provider = offline`) and only the add-on
+  enables OpenCode, local knowledge retrieval and project generation.
+
+## [0.15.0] - 2026-12-08
+
+### Added
+
+- **AI projects from a prompt, datasheet or image.** New **AI → Generate from
+  prompt / datasheet…** action (and a button in the AI Assistant dock) creates
+  a complete project from natural language and/or an attached PDF/image.
+  OpenCode returns a structured project patch (materials, primitives, ports,
+  mesh/boundary/solver fields), which is applied to a copy, preflighted and
+  shown as a diff before **Create project**. PDF text is extracted locally with
+  PyMuPDF/pypdf and included in the prompt; the file is also attached with
+  OpenCode's `--file`. Images are attached as-is and need a vision-capable
+  model. The existing template generator and `AI suggest` remain unchanged.
+  The preflight now also checks waveguide-port dimensions (`wg_a`/`wg_b`,
+  `wg_radius`, coax radii) for AI-created projects.
 - **Log category filters.** The simulator-log toolbar now has **Errors**,
   **Warnings**, **Status** and **Simulation** check boxes, so routine openEMS
   output (timestep progress, operator/mesh setup dumps) can be hidden while
@@ -135,16 +495,31 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Changed
 
-- **AI assistant: Claude replaces OpenCode.** Explanations, template
-  suggestions and project patches now go to Claude through the official
-  Anthropic Python SDK (`pip install anthropic`; sign in with `ant auth login`
-  or `ANTHROPIC_API_KEY`). Claude gets no tools, so it only returns text and
-  cannot read files or run commands on the computer. The default model is
-  `claude-opus-5-5`; conversation history stays in memory only. **Offline is
-  now the default provider**, and existing `opencode` settings load as offline,
-  so no data is sent until Claude is chosen in **AI → AI settings…**. The
-  OpenCode CLI backend and the `ai_opencode_cmd` setting are removed;
-  **Test Claude** checks the sign-in without sending project data.
+- **No-tools OpenCode agent.** Every OpenCode request now runs with a
+  per-request `visualopenems` agent defined in a small `opencode.json` in the
+  neutral temp workspace; all tool permissions are denied. This stops models
+  from entering tool/MCP loops (for example the globally configured
+  SolidCraft MCP server) that previously ran until the timeout and looked like
+  "no answer". The global OpenCode config and login are untouched. AI project
+  generation now waits at least 300 s.
+- **Compact prompt/datasheet dialog.** **Create project from prompt /
+  datasheet** now opens at 760x640 (edit mode 720x600) instead of 900x820.
+  Its input and result area scroll vertically when needed, while the status
+  line and the fixed action rows (Generate proposal / What AI sees / Create,
+  plus Help / AI settings / Cancel) stay visible.
+- **Compact Generate project dialog.** The template generator now opens at
+  700x600 instead of 820x760. Its content (description, template form and
+  review) scrolls vertically when needed, while the status line and the
+  Preview / Create / Help / Cancel buttons stay visible. The form and review
+  splitter prefers its minimum height, so a scrollbar appears only when the
+  window is too short.
+- **Readable AI Assistant dock.** The dock now opens at 420 px (minimum
+  400 px) instead of 320/300 px, so labels, diagnosis and chat stay readable.
+  Its content remains in a vertical scroll area for short windows; the header
+  keeps the icon buttons for AI settings and help, the prompt/sources and chat
+  action buttons use one row at the supported width, diagnosis and chat text
+  use 10 pt, and the empty "Suggested fixes" section is hidden until a fix is
+  offered.
 - **Mesh Viewer: Fill removed.** The Fill/1:1 toggle is gone; slices,
   projections and the cell-size view always keep equal x/y scaling, so mesh
   cells stay square and the geometry is not distorted. **Fit** still resets
@@ -152,49 +527,24 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 
 ### Fixed
 
-- **Field dumps in symmetry models were empty.** A dump plane lying on an
-  outer face of the domain (a symmetry wall, PEC/PMC or the PML edge) records
-  nothing there: openEMS returned zero field everywhere but the port's
-  excitation row (verified on a half WR-12 with a PMC wall: 14 of 1428 cells
-  on the wall, all 1428 one cell inside). The run script now moves such a
-  plane to the next grid line inward and clips every dump to the computed
-  domain (e.g. y −6..6 → 0..6 in a quarter model), and says so in the log
-  ("Field dump '…' adjusted: …") instead of warning that openEMS will disable
-  it. The project's dump definition is unchanged, so the same dump works in
-  the full model.
-- **Symmetry: the NF2FF box was never mirrored.** The run script shrinks the
-  box 1 drawing unit inside the FDTD domain; on a symmetry axis the domain
-  starts at the plane, so the face that belongs on the plane moved off it,
-  `nf2ff_faces` saw no face on the plane and mirrored nothing. The far field
-  of a half/quarter model then came from a box face cutting through the
-  structure: a W-band horn quarter model gave Dmax 9.0 dBi instead of
-  14.1 dBi and Prad / 10, with a flat-topped beam. `symmetry.pin_to_planes`
-  now puts the face back on the plane before the grid snap. The NF2FF
-  clearance check, which had never run (`name 'primitives' is not defined`),
-  now runs and unfolds a mirrored box across its planes before measuring it.
-- **NF2FF box placement rule.** The automatic box ('Fit NF2FF to Geometry',
-  auto mode) was capped at 0.8 × the air margin, which left only 0.2 × the air
-  margin to the PML — at W-band with the default λ/2 margin, one cell
-  (0.18 mm) after the grid snap. The fit now holds the box at least λ/10 off
-  the geometry and at least λ/4 (plus two cells of snap slack) inside the PML,
-  both at λ_min (`app/meshing/bounds.py`). The run checks the snapped box
-  against both clearances and reports `nf2ff_geometry_clearance` /
-  `nf2ff_pml_clearance` as findings in the run status, with the air margin
-  that would satisfy the rule. A manually edited box ('Edit box…') is never
-  changed; it only draws the warning.
-- **Window froze for minutes on the first 3D view.** Showing the Field
-  Viewer or the 3D Design view, and converting field dumps after a run, ran
-  `import vtk` on the GUI thread. That loads every VTK module (about 160
-  modules, some 300 MB of DLLs); on Windows with on-access antivirus scanning
-  it took well over five minutes, and the window showed "not responding". The
-  app now loads only the VTK modules it uses (`app/vtk_lite.py`, about 0.3 s),
-  with a fallback to the full package for any class outside that set.
-  `tests/test_vtk_lite.py` checks that every VTK class used under `app/` is
-  covered and that the full package is never imported.
-- **Field Viewer crash with VTK 9.7.** The scalar bar and the title were added
-  with `vtkRenderer.AddActor2D`, which VTK 9.7 no longer has; refreshing a
-  field plot raised `AttributeError`. They now use `AddViewProp` /
-  `RemoveViewProp`, available in every supported VTK version (>= 9.2).
+- **AI project proposals accept common field aliases.** Models often wrote
+  `max_cell`/`min_cell`/`refined_cell` for the mesh or `theta`/`phi` for the
+  NF2FF grid. These unambiguous aliases now map to `max_cellsize`,
+  `min_cellsize`, `refined_cellsize` and `theta_steps`/`phi_steps`; the creation
+  prompt also lists the exact field names. A full 144 MHz dipole proposal now
+  applies and passes preflight.
+- **Visible AI request errors.** When OpenCode cannot answer a prompt/datasheet
+  request, the proposal pane now shows the full reason and a next step instead
+  of only a small status line. Quota errors point to choosing a model with
+  quota (e.g. `opencode-go/deepseek-v4.1-flash`), login errors to
+  `opencode auth login`, and missing-command errors to AI settings. Nothing is
+  applied in any error case.
+- **Mesh Viewer refresh after preset/project load.** If the Mesh Viewer tab was
+  already open, loading a preset or an old project cleared the viewer and the
+  new geometry only appeared after switching to another tab and back (the
+  tab-change handler was the only refresh path). The viewer now loads the
+  recorded mesh or rebuilds immediately when that tab is current; when another
+  tab is current the refresh stays deferred to the normal tab entry.
 - **Repair floor vs. float32 grid lines.** CSXCAD stores grid lines as float32,
   so a nominal 1 mm cell can be 0.9999995 mm. The repair floor tolerance was
   1e-9 and treated such a cell as "below the floor", removing a line that was

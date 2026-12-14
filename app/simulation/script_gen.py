@@ -263,7 +263,11 @@ from app.meshing.coord_diag import source_coordinates
 from app.meshing.repair import protected_coordinates
 from app.meshing.polar import ensure_polar_primitive
 from app.meshing.rules import compute_targets
-from app.meshing.bounds import nf2ff_box_center, nf2ff_center_offset
+from app.meshing.bounds import (
+    nf2ff_auto_fit,
+    nf2ff_box_center,
+    nf2ff_center_offset,
+)
 from app.meshing.validators import validate_mesh, report_to_lines
 from app.postproc import fields as fld
 from app.postproc import nf2ff as nf
@@ -275,7 +279,7 @@ from app.csxcad_builder.quantize import (
 )
 from app.simulation.grid_dedupe import dedupe_grid_lines, get_domain_box
 from app.simulation.msl import extend_zero_propagation, resolve_msl_axes
-from app.models.port_specs import port_axes, reference_mode
+from app.models.port_specs import port_axes
 from app.simulation.excitation import apply_excitation
 
 
@@ -1263,6 +1267,28 @@ def main() -> int:
         and project.nf2ff.enabled
         and not project.mesh.is_cylindrical
     ):
+        # "Automatic" NF2FF placement must be applied before the box is built.
+        # A freshly generated project carries the model default (-1..1 mm);
+        # on a 1 m dipole that snaps to a single grid line and produces a
+        # degenerate zero-area NF2FF surface.  Fit it here as well as in the
+        # GUI, so headless runs (project_run.py) are safe too.
+        _box_mode = str(getattr(project.nf2ff, "box_mode", "auto") or "auto").lower()
+        if _box_mode == "auto":
+            _fit = nf2ff_auto_fit(
+                prims, mesh, project.sim, project.boundary, targets
+            )
+            if _fit is not None:
+                _fit_start, _fit_stop = _fit
+                project.nf2ff.start = [float(v) for v in _fit_start]
+                project.nf2ff.stop = [float(v) for v in _fit_stop]
+                project.nf2ff.center = [
+                    0.5 * (float(_fit_start[i]) + float(_fit_stop[i]))
+                    for i in range(3)
+                ]
+                print(
+                    "NF2FF auto-fit to geometry: "
+                    f"{project.nf2ff.start} -> {project.nf2ff.stop}"
+                )
         nf_start = [f32(x) for x in project.nf2ff.start]
         nf_stop = [f32(x) for x in project.nf2ff.stop]
         if domain is not None:
@@ -1563,9 +1589,10 @@ def main() -> int:
     )
     s_table = {}
     written = {}
-    # S-params are referenced to the port's own termination: R for a lumped
-    # port, Feed_R for MSL, and the extracted geometry impedance for a coax
-    # port.  Use that value for the Touchstone header as well.
+    # Per-port S-param reference: "auto" follows openEMS (R for lumped/curve,
+    # extracted line/waveguide impedance for MSL/coax/stripline/CPW/waveguide),
+    # "port" forces R/Feed_R, "fixed" uses sparam_ref_z0.  The Touchstone header
+    # records the excited port's value (Touchstone 1.0 has one z0).
     _exc = next(
         (po for po in port_objects if getattr(po[0], "excite_port", False)),
         port_objects[0] if port_objects else None,
@@ -1575,27 +1602,30 @@ def main() -> int:
     def _reference_z() -> float:
         if not _exc:
             return 50.0
-        _pdef, _pobj = _exc
-        _ptype = str(getattr(_pdef, "type", ""))
-        _mode = reference_mode(_ptype)
-        if _mode == "resistance":
-            return float(getattr(_pdef, "resistance", 50.0) or 50.0)
-        if _mode == "extracted":
-            _z = getattr(_pobj, "Z_ref", None)
-            if _z is not None:
-                _arr = np.asarray(_z)
-                if np.iscomplexobj(_arr):
-                    _arr = _arr.real
-                _arr = _arr.astype(float).ravel()
-                _arr = _arr[np.isfinite(_arr) & (_arr > 0.0)]
-                if _arr.size:
-                    return float(np.median(_arr))
-        return float(getattr(_pdef, "resistance", 50.0) or 50.0)
+        _value = sp.port_reference_impedance(_exc[0], _exc[1])
+        if _value is not None:
+            return float(_value)
+        return float(getattr(_exc[0], "resistance", 50.0) or 50.0)
 
     try:
         s_table = sp.compute_sparams_from_ports(out_dir, port_objects, freqs)
         ref_z = _reference_z()
         print(f"S-param reference impedance: {ref_z:g} ohm")
+        _all_refs = [
+            (str(getattr(_pd, "name", "?")), sp.port_reference_impedance(_pd, _po))
+            for _pd, _po in port_objects
+        ]
+        _distinct = {round(_v, 6) for _n, _v in _all_refs if _v is not None}
+        if len(_distinct) > 1:
+            _txt = ", ".join(
+                f"{_n}={_v:g}" for _n, _v in _all_refs if _v is not None
+            )
+            print(
+                "WARNING: ports use different S-param reference impedances "
+                f"({_txt}); the S-matrix mixes them and Touchstone z0 records "
+                "the excited port. Set 'S-param reference' to a fixed value "
+                "on all ports for one common reference."
+            )
         print("S-param keys:", list(s_table.keys()))
         finite_ok = False
         for k, v in s_table.items():

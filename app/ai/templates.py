@@ -53,11 +53,19 @@ class GeneratedProject:
     primitives: list[dict]
     parameters: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    #: Human-readable origin when the project did not come from a template
+    #: (e.g. "prompt / datasheet"); empty for the template path.
+    source: str = ""
 
     def summary(self) -> str:
         p = self.project
+        origin = (
+            f"Source: {self.source}"
+            if self.source
+            else f"Template: {self.title} ({self.template_id})"
+        )
         lines = [
-            f"Template: {self.title} ({self.template_id})",
+            origin,
             f"Project: {p.name}",
             f"Frequency: {p.mesh.start_frequency / 1e9:.6g} .. "
             f"{p.mesh.stop_frequency / 1e9:.6g} GHz; "

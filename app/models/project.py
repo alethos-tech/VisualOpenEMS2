@@ -194,6 +194,14 @@ class PortDef:
     #: `MSLPort.direction` -> propagation sense), so this flips the port
     #: direction without moving its box. The geometry stays as drawn.
     reverse: bool = False
+    #: S-parameter reference (normalisation) impedance. ``"auto"`` follows
+    #: openEMS' per-type default: the port resistance for lumped/curve ports,
+    #: the extracted line impedance for MSL, coaxial, stripline and CPW, or
+    #: the analytic wave impedance for waveguide ports. ``"port"`` forces
+    #: ``resistance`` (Feed_R for MSL);
+    #: ``"fixed"`` uses ``sparam_ref_z0`` (e.g. 50 for a common VNA reference).
+    sparam_ref_mode: str = "auto"
+    sparam_ref_z0: float = 50.0
     #: Named-variable expressions that produced the numeric start/stop (and
     #: optionally wg_a/wg_b) fields. Keys use ``start.0``, ``stop.1``, ``wg_a``;
     #: values are strings or ``{"expr": ..., "scale": ...}`` for scaled fields.
@@ -559,6 +567,10 @@ class SimSpec:
     end_criteria: float = 1e-5
     max_timesteps: int = 1_000_000
     max_time: float | None = None  # seconds; None => use end criteria
+    # Pre-run advice: "ask" shows the warnings dialog, "abort" refuses the run,
+    # "warn" logs and continues, "ignore" skips the check. See
+    # app.simulation.run_checks.
+    run_check_mode: str = "ask"
     nf2ff_enabled: bool = True
     field_dumps_enabled: bool = True
     num_threads: int = 0  # 0 => all
@@ -798,6 +810,13 @@ class GeometryFile:
     object_names: list[str] = field(default_factory=list)
 
 
+#: ``project.results`` keys that are metadata, not filesystem paths.  Without
+#: this, loading a project would turn ``status="setup"`` into ``<dir>/setup``.
+_RESULTS_METADATA_KEYS = frozenset(
+    {"time", "status", "run_id", "label", "kind", "created"}
+)
+
+
 def _path_for_json(value: Any, base: Path, *, relative: bool) -> Any:
     """Convert one path string; non-strings and empty strings pass through."""
     if not isinstance(value, str) or not value.strip():
@@ -826,7 +845,7 @@ def _map_project_paths(data: dict[str, Any], base: Path, *, relative: bool) -> N
     results = data.get("results")
     if isinstance(results, dict):
         for key, value in list(results.items()):
-            if key != "time":
+            if key not in _RESULTS_METADATA_KEYS:
                 results[key] = _path_for_json(value, base, relative=relative)
 
     sparam_ref = data.get("sparam_reference")

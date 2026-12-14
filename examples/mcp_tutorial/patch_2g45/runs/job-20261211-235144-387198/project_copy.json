@@ -1,0 +1,364 @@
+{
+  "name": "patch_2g45",
+  "version": 1,
+  "project_id": "e4f44986499a4dfcbaa9f356a9d892c8",
+  "storage_layout": 2,
+  "geometry_files": [],
+  "materials": [
+    {
+      "name": "copper",
+      "kind": "pec",
+      "epsilon": 1.0,
+      "permeability": 1.0,
+      "kappa": 0.0,
+      "tand": 0.0,
+      "color": [
+        0.8,
+        0.5,
+        0.2,
+        1.0
+      ]
+    },
+    {
+      "name": "substrate",
+      "kind": "dielectric",
+      "epsilon": 4.4,
+      "permeability": 1.0,
+      "kappa": 0.0005997183802129004,
+      "tand": 0.0,
+      "color": [
+        0.8,
+        0.5,
+        0.2,
+        1.0
+      ]
+    }
+  ],
+  "assignments": [],
+  "ports": [
+    {
+      "name": "in1",
+      "type": "lumped",
+      "start": [
+        -7.0,
+        0.0,
+        0.0
+      ],
+      "stop": [
+        -7.0,
+        0.0,
+        1.6
+      ],
+      "resistance": 50.0,
+      "inductance": 0.0,
+      "capacitance": 0.0,
+      "direction": "z",
+      "excite_port": true,
+      "excite_phase_deg": 0.0,
+      "active": true,
+      "prop_direction": "",
+      "exc_direction": "",
+      "mesh_dirs": "xy",
+      "metal_edge_res": null,
+      "lumped_width": "line",
+      "metal": "",
+      "wg_a": 0.0,
+      "wg_b": 0.0,
+      "wg_mode": "TE10",
+      "wg_radius": 0.0,
+      "wg_pol_ang": 0.0,
+      "coax_r_i": 0.0,
+      "coax_r_o": 0.0,
+      "coax_r_os": 0.0,
+      "coax_pec_material": "",
+      "coax_dielectric_material": "",
+      "strip_height": 0.0,
+      "cpw_gap": 0.0,
+      "reverse": false,
+      "expressions": {},
+      "options": {}
+    }
+  ],
+  "dumps": [
+    {
+      "name": "Et_substrate",
+      "quantity": "E",
+      "start": [
+        -30.0,
+        -30.0,
+        0.8
+      ],
+      "stop": [
+        30.0,
+        30.0,
+        0.8
+      ],
+      "frequency_domain": true,
+      "frequency": 2450000000.0,
+      "sub_sampling": [
+        1,
+        1,
+        1
+      ],
+      "enabled": true,
+      "file_type": 1,
+      "dump_mode": 1,
+      "frequencies": null,
+      "custom_dump_type": 10,
+      "opt_resolution": null,
+      "expressions": {}
+    }
+  ],
+  "nf2ff": {
+    "enabled": true,
+    "box_mode": "auto",
+    "start": [
+      -40.0,
+      -40.0,
+      -1.25
+    ],
+    "stop": [
+      40.0,
+      40.0,
+      13.600000000000001
+    ],
+    "center": [
+      0.0,
+      0.0,
+      0.8
+    ],
+    "radius": 1.0,
+    "frequencies": [
+      2450000000.0
+    ],
+    "freq_mode": "auto",
+    "freq_count": 11,
+    "theta_steps": 91,
+    "phi_steps": 181,
+    "fast_mode": true,
+    "fast_grid": "fast",
+    "expressions": {}
+  },
+  "mesh": {
+    "preset": "high",
+    "drawing_unit": "mm",
+    "start_frequency": 2150000000.0,
+    "stop_frequency": 2750000000.0,
+    "target_frequency": 2450000000.0,
+    "refined_cellsize": null,
+    "min_cellsize": 0.25,
+    "max_cellsize": null,
+    "min_cellsize_z": null,
+    "smooth_metal_edge": "one_third_two_thirds",
+    "skip_solid_metal_wall_gaps": false,
+    "skip_waveguide_port_gaps": false,
+    "use_circle_detection": false,
+    "use_arc_detection": false,
+    "handle_closely_placed_edges": true,
+    "max_grading_ratio": 2.0,
+    "cells_per_wavelength": 20.0,
+    "num_lines": 5,
+    "dirs": "xyz",
+    "align_coordinates": true,
+    "diagnose_cell_sources": true,
+    "manual_mesh_lines": null,
+    "manual_mesh_lines_removed": null,
+    "manual_only": false,
+    "mesh_repairs": null,
+    "enforce_min_cellsize": false,
+    "accepted_cells": null,
+    "add_graded_mesh_lines_at_material_transitions": false,
+    "coord_system": "cartesian",
+    "excitation": "gauss",
+    "excitation_file": "",
+    "mesh_profile": null
+  },
+  "boundary": {
+    "xmin": "MUR",
+    "xmax": "MUR",
+    "ymin": "MUR",
+    "ymax": "MUR",
+    "zmin": "PEC",
+    "zmax": "MUR",
+    "pml_size": 8,
+    "air_margin": [
+      "auto",
+      "auto",
+      "auto",
+      "auto",
+      "auto",
+      "auto"
+    ]
+  },
+  "sim": {
+    "end_criteria": 0.01,
+    "max_timesteps": 300,
+    "max_time": null,
+    "nf2ff_enabled": true,
+    "field_dumps_enabled": true,
+    "num_threads": 0,
+    "output_dir": "",
+    "antenna_mode": false,
+    "antenna_pml_lambda": 0.5,
+    "antenna_nf2ff_lambda": 0.5,
+    "antenna_cells_per_wavelength": null,
+    "verbose": 3,
+    "engine": "",
+    "setup_only": false,
+    "cleanup": true,
+    "disable_dumps": false,
+    "dump_statistics": false,
+    "debug_material": false,
+    "debug_pec": false,
+    "debug_boxes": false,
+    "debug_operator": false,
+    "debug_csx": false,
+    "show_probe_discretization": false,
+    "legacy_hdf5_dumps": false,
+    "over_sampling": null,
+    "time_step_factor": null,
+    "time_step_method": null,
+    "cell_constant_material": false
+  },
+  "mesh2freecad": {
+    "export_step": false,
+    "fcstd_object_type": "mesh",
+    "voxel_grid": true,
+    "voxel_grid_mode": "all",
+    "include_sheets": true,
+    "export_ports": true,
+    "keep_temp": false
+  },
+  "gerber": {
+    "source": "",
+    "board_thickness_mm": 1.6,
+    "copper_thickness_mm": 0.035,
+    "copper_as_sheet": true,
+    "via_plating_radius_mm": 0.025,
+    "via_max_diameter_mm": 0.8,
+    "include_npth": false,
+    "arc_error_mm": 0.01,
+    "simplify_mm": 0.0,
+    "min_area_mm2": 0.005,
+    "clip_to_outline": true,
+    "create_substrate": true,
+    "substrate_material": "substrate",
+    "substrate_epsilon": 4.4,
+    "substrate_tand": 0.02,
+    "include_mask": false,
+    "solder_mask_thickness_mm": 0.02,
+    "solder_mask_epsilon": 3.3,
+    "solder_mask_tand": 0.02,
+    "solder_mask_material": "solder_mask",
+    "layer_z": {},
+    "via_spans": {},
+    "suggest_ports": true
+  },
+  "kicad": {
+    "source": "",
+    "use_stackup": true,
+    "board_thickness_mm": 1.6,
+    "copper_thickness_mm": 0.035,
+    "copper_as_sheet": true,
+    "copper_mode": "",
+    "substrate_material": "kicad_substrate",
+    "substrate_epsilon": 4.4,
+    "substrate_tand": 0.02,
+    "via_plating_radius_mm": 0.025,
+    "include_npth": false,
+    "include_zones": true,
+    "include_unfilled_zones": false,
+    "include_pad_barrels": true,
+    "include_tracks": true,
+    "include_smd_pads": true,
+    "include_vias": true,
+    "flip_y": true,
+    "suggest_ports": true,
+    "arc_error_mm": 0.01,
+    "simplify_mm": 0.0,
+    "min_area_mm2": 0.005,
+    "clip_to_outline": true,
+    "create_substrate": true
+  },
+  "cst": {
+    "source": "",
+    "include_materials": true,
+    "include_ports": true,
+    "include_frequency": true,
+    "include_boundaries": true,
+    "include_sheets": true,
+    "flip_y": false,
+    "port_names": []
+  },
+  "freecad_cmd": "",
+  "notes": "patch_antenna_primitives",
+  "patch_params": null,
+  "primitives": [
+    {
+      "kind": "box",
+      "name": "ground",
+      "material": "copper",
+      "priority": 90,
+      "start": [
+        -30.0,
+        -30.0,
+        -0.25
+      ],
+      "stop": [
+        30.0,
+        30.0,
+        0.0
+      ],
+      "edges2grid": "xy"
+    },
+    {
+      "kind": "box",
+      "name": "substrate",
+      "material": "substrate",
+      "priority": 10,
+      "start": [
+        -30.0,
+        -30.0,
+        0
+      ],
+      "stop": [
+        30.0,
+        30.0,
+        1.6
+      ]
+    },
+    {
+      "kind": "box",
+      "name": "patch",
+      "material": "copper",
+      "priority": 100,
+      "start": [
+        -19.0,
+        -14.5,
+        1.6
+      ],
+      "stop": [
+        19.0,
+        14.5,
+        1.6
+      ],
+      "edges2grid": "xy"
+    }
+  ],
+  "variables": [],
+  "sweep": null,
+  "object_display": {},
+  "results": {
+    "active_run": "../../runs/job-20261211-235107-753806",
+    "run_id": "job-20261211-235107-753806",
+    "status": "complete",
+    "project_dir": "../..",
+    "sim_dir": "../../runs/job-20261211-235107-753806",
+    "time": "2026-12-11T23:51:32",
+    "csx_xml": "../../runs/job-20261211-235107-753806/csx.xml",
+    "sparams": "../../runs/job-20261211-235107-753806/sparams/sparams.json",
+    "nf2ff": "../../runs/job-20261211-235107-753806/nf2ff/nf2ff.json"
+  },
+  "sparam_markers": [],
+  "sparam_reference": null
+}

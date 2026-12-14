@@ -181,7 +181,11 @@ def main() -> int:
     if not any(lbl.startswith("AR at") for lbl in labels) or "3 dB limit" not in labels:
         print("FAIL: AR curve / 3 dB line missing", labels)
         return 24
-    if viewer.ar_controls.isHidden() or viewer.cmb_ar_phi.isHidden():
+    if (
+        viewer.ar_controls.isHidden()
+        or viewer.cmb_ar_phi.isHidden()
+        or not viewer._ar_action.isVisible()
+    ):
         print("FAIL: AR azimuth selector hidden on the AR plot")
         return 24
     ar_curve = next(ln for ln in ax.lines if ln.get_label().startswith("AR at"))
@@ -210,7 +214,7 @@ def main() -> int:
         return 24
     viewer.cmb_plot.setCurrentText("E-Plane (phi=90)")
     viewer._redraw()
-    if not viewer.ar_controls.isHidden():
+    if not viewer.ar_controls.isHidden() or viewer._ar_action.isVisible():
         print("FAIL: AR azimuth selector still visible on a polar cut")
         return 24
     print("[AR] axial-ratio cut OK")
@@ -281,9 +285,46 @@ def main() -> int:
     # 3D controls: dBi-min slider + field combo; visible in 3D, hidden on cuts
     viewer.cmb_plot.setCurrentText("3D Pattern")
     viewer._redraw()
+    # VTK data path (render-window independent; also runs on offscreen).
+    got3d = viewer._pattern_2d("D_dBi") or viewer._pattern_2d("gain_dBi")
+    if got3d is not None:
+        arrays = viewer._vtk_pattern_arrays(*got3d)
+        if arrays is None:
+            print("FAIL: VTK pattern data is empty")
+            return 9
+        coords, vals, theta, phi, poly = arrays
+        radius = np.linalg.norm(coords, axis=1)
+        if (
+            coords.shape[0] != poly.GetNumberOfPoints()
+            or coords.shape[1] != 3
+            or not np.all(np.isfinite(vals))
+            or float(radius.max()) > 1.0001
+            or float(vals.max()) < -100
+            or float(vals.min()) > 100
+        ):
+            print("FAIL: VTK pattern data invalid", coords.shape, vals.min(), vals.max())
+            return 9
+        print("[3D] VTK data OK:", coords.shape[0], "points", round(float(vals.min()), 2), "..", round(float(vals.max()), 2), "dBi")
     if viewer.slider_dbi_min.isHidden() or viewer.cmb_3d_field.isHidden():
         print("FAIL: 3D controls hidden in 3D plot")
         return 9
+    # The Matplotlib toolbar is repurposed in the VTK 3D view.
+    viewer._set_toolbar_3d_mode(True)
+    if (
+        any(a.isVisible() for a in viewer._toolbar_mpl_actions)
+        or viewer._toolbar_save_action.text() != "Export 3D PNG"
+        or not viewer._toolbar_save_action.isEnabled()
+    ):
+        print("FAIL: 3D toolbar mode")
+        return 9
+    viewer._set_toolbar_3d_mode(False)
+    if (
+        not all(a.isVisible() for a in viewer._toolbar_mpl_actions)
+        or viewer._toolbar_save_action.text() != "Save"
+    ):
+        print("FAIL: 2D toolbar restore")
+        return 9
+    print("[3D] toolbar repurposed (Home/Save), Matplotlib tools hidden")
     ax3d = viewer.figure.axes[0]
     triad = next(
         (a for a in viewer.figure.axes if a.get_gid() == "antenna_triad"), None
@@ -424,10 +465,48 @@ def main() -> int:
         return 29
     print("[3D] right-click grid strength/width/density + toggle sync OK")
 
+    # independent 3D pop-out (works as a Matplotlib fallback offscreen)
+    viewer._open_3d_popout()
+    app.processEvents()
+    win3 = viewer._vtk3d_win
+    if win3 is None or not win3.isVisible():
+        print("FAIL: 3D pop-out did not open")
+        return 32
+    if win3.viewer.left_scroll.isVisible() or win3.viewer.cmb_plot.isEnabled():
+        print("FAIL: 3D pop-out layout/plot lock wrong")
+        return 32
+    viewer.cmb_cmap.setCurrentText("turbo")
+    app.processEvents()
+    if win3.viewer.cmb_cmap.currentText() != "turbo":
+        print("FAIL: cmap not mirrored into the 3D pop-out")
+        return 32
+    win3.viewer.cmb_cmap.setCurrentText("viridis")
+    app.processEvents()
+    if viewer.cmb_cmap.currentText() != "viridis":
+        print("FAIL: 3D pop-out cmap not mirrored back")
+        return 32
+    win3.close()
+    app.processEvents()
+    if viewer._vtk3d_win is not None:
+        print("FAIL: 3D pop-out close did not clear the viewer")
+        return 32
+    print("[3D] independent pop-out + sync OK")
+
     viewer.cmb_plot.setCurrentText("E-Plane (phi=90)")
     viewer._redraw()
-    if not viewer.slider_dbi_min.isHidden() or not viewer.cmb_cmap.isHidden():
-        print("FAIL: 3D controls visible on polar plot")
+    if (
+        not viewer.dbi_controls.isHidden()
+        or viewer._dbi_action.isVisible()
+        or not viewer.slider_dbi_min.isHidden()
+        or not viewer.cmb_cmap.isHidden()
+    ):
+        print(
+            "FAIL: 3D controls visible on polar plot",
+            f"container_hidden={viewer.dbi_controls.isHidden()}",
+            f"action_visible={viewer._dbi_action.isVisible()}",
+            f"slider_hidden={viewer.slider_dbi_min.isHidden()}",
+            f"cmap_hidden={viewer.cmb_cmap.isHidden()}",
+        )
         return 11
 
     # HPBW + VRV buttons (pattern-only, no S-params)

@@ -21,6 +21,7 @@ TAB_ORDER = [
     "Antenna",
     "Variable Sweep",
     "Sweep Antenna Patterns",
+    "AI Add-on",
     "AI Assistant",
     "AI Project Generation",
     "AI Implementation",
@@ -156,7 +157,12 @@ Tips
   • Imported solids that form an axis-aligned box become openEMS boxes (exact metal
     edges); every other shape stays an STL polyhedron (PolyhedronReader).
 """,
-    "Mesh Viewer": """MESH VIEWER — slices, cell sizes, 3D export
+    "Mesh Viewer": """MESH VIEWER - slices, cell sizes, 3D export
+
+Colours / threshold
+  - Settings → Viewer settings → Mesh-Viewer… edits the
+    grid/domain/NF2FF/port/critical overlay colours, the critical-cell
+    threshold and the 3D Design mesh-plane colour/opacity.
 
 Views (tabs inside the plot area)
   • XY / XZ / YZ — 2D slice with mesh grid, primitive AABBs, ports, NF2FF box.
@@ -203,8 +209,10 @@ Navigation
     height (Restore or leaving the tab brings it back), and **Pop-out…** opens
     a **maximized** separate window. The **first** Mesh Viewer visit in a
     session maximizes automatically; later visits keep the layout you chose.
-  • Project change — the next mesh is fitted automatically. A deliberate
-    zoom/pan survives a normal mesh rebuild; **Fit** resets it at any time.
+  • Project change — a preset/open while the Mesh Viewer tab is already open
+    loads or rebuilds the new mesh immediately; otherwise the next tab entry
+    does. The next mesh is fitted automatically. A deliberate zoom/pan
+    survives a normal mesh rebuild; **Fit** resets it at any time.
   • Slice slider — move the cutting plane (normally snaps to the nearest mesh
     line on the slice axis). 2000 steps across the domain; hold **Ctrl** while
     dragging for 10× finer steps (20000) **and free positioning** (no snapping)
@@ -388,6 +396,17 @@ Tab Simulation-Parameter
     • Patch / geometry readout when using the built-in patch preset.
   Overrides
     • Max timesteps, end criteria (S-param stability).
+    - Pre-run checks: Ask (dialog; default), Abort (refuse the run), Warn
+      (log and continue) or Ignore (skip). Before Run Simulation the check
+      looks for too few timesteps, fewer than three excitation periods, an
+      NF2FF box in the reactive near field or cutting the geometry, and an
+      off-centre NF2FF reference. The dialog lists the exact before/after
+      changes; nothing is changed unless "Apply fixes and continue" is
+      chosen (Continue is the default). The repair can raise NrTS, centre the
+      box and fit a cutting/invalid box to the geometry, without a mesh
+      rebuild. A low positive NF2FF clearance needs a larger air margin /
+      Antenna simulation mode and a mesh rebuild; it is reported, not changed
+      silently.
     • Boundary xmin/xmax/ymin/ymax/zmin/zmax (PEC / PMC / MUR / PML).
       “All sides equal” + “Apply to all six” sets every face in one action;
       individual faces can still be changed afterwards.
@@ -490,6 +509,10 @@ Tips
   • Change max_timesteps / end_criteria here before a long run. **Suggest**
     next to NrTS derives a value from the built mesh (smallest cell/timestep)
     and the 201-point sweep's DFT window, plus a domain-crossing minimum.
+    If Run Simulation stops with a pre-run dialog, "Continue anyway" (the
+    default) runs with the current settings and changes nothing; "Apply fixes
+    and continue" applies exactly the listed changes (NrTS, NF2FF centre or a
+    fitted box); "Abort" leaves the project and the previous run unchanged.
   • The end criterion is entered in dB (0 dB = energy at start; the run stops
     when the residual energy has dropped by this much, e.g. -50 dB = linear 1e-5).
   • Threads (numThreads): 0 = Auto (all cores). Set e.g. 4 to leave cores free
@@ -955,16 +978,31 @@ Ports
     direction by swapping Start and Stop **when the run script is generated**.
     openEMS takes the port polarity from sign(Stop − Start) — the lumped
     excitation and current probe change sign, an MSL port gets the opposite
-    propagation sense — so the S-parameters of that port are referenced the
-    other way round. Its box does not move in the viewer and the project keeps
-    its original Start/Stop. Handy when a port ended up facing away (e.g. after
+    propagation sense — so that port sees the S-parameters from the other
+    direction. Its box does not move in the viewer and the project keeps its
+    original Start/Stop. Handy when a port ended up facing away (e.g. after
     copying a layout or when comparing the S21 phase with another tool).
     Not used for rect waveguide ports (their mode direction is the Direction
     field); the generated script logs that.
-  • The port's resistance is also the S11 reference (normalisation) impedance:
-    a 73 Ω lumped port yields a 73 Ω-referenced S11 and the .s1p header records
-    z0=73 (a 50 Ω port keeps the old 50 Ω result). Match it to the reference
-    impedance of the tool you compare against (e.g. a CST "Discrete Port").
+  • S-param reference (normalisation) is chosen per port in the Port dialog:
+      Auto (default)  openEMS' own reference. A lumped or curve port uses its
+                      resistance R; MSL, coaxial, stripline and CPW ports use
+                      the line impedance openEMS extracts from the geometry,
+                      waveguide ports the analytic wave impedance (CalcPort
+                      without ref_impedance).
+      Port resistance — force R (Feed_R for MSL), e.g. a 73 Ω lumped feed.
+      Fixed value     — renormalise to a value such as 50 Ω.
+    Port resistance appears only for lumped/MSL/curve; Fixed value works for
+    every port type. Internally, Port resistance/Fixed value pass
+    ref_impedance to CalcPort; Auto omits it, so openEMS keeps its own Z_ref.
+    The .s1p/.s2p header and sparams.json record the excited port's reference.
+    If several ports use different references, select Fixed value on all of
+    them for one common Touchstone z0.
+  • Resistance / Feed_R is the termination of a lumped or MSL port, not
+    necessarily its S-param reference: an MSL port defaults to the extracted
+    line impedance. A 50 Ω line with Feed_R=50 is unchanged; a line with a
+    different Z0 is referenced to that Z0. This matches openEMS' CalcPort()
+    default and its S-parameter documentation.
   • MSL (microstrip) ports also expose Propagation dir / Excitation dir: leave them on
     (auto) to derive both axes from the port box (propagation = longest edge, excitation
     = shortest); set them explicitly for unusual orientations. MSL ports are built after
@@ -977,10 +1015,10 @@ Ports
           current is spread over the real metal width.
       Feed on a microstrip line / planar circuit (guided mode, defined Z0)
         → MSL port     =  CST "Waveguide / MSL Port".
-    A lumped port is a quasi-lumped source (S-params referenced to its Resistance);
-    an MSL port names the guided mode at the line cross-section (S-params
-    referenced to the line impedance). Use the MSL port only where a real line
-    with a defined characteristic impedance exists.
+    A lumped port is a quasi-lumped source (default S-params referenced to its
+    Resistance); an MSL port names the guided mode at the line cross-section
+    (default S-params referenced to the extracted line impedance). Use the MSL
+    port only where a real line with a defined characteristic impedance exists.
   • Remove Port — delete the selected entry (inactive ports can just stay off).
   • FreeCAD PORT_in1_start/stop or openems_port_* properties are imported automatically.
   • Settings → Port defaults — type, R, excite, mesh dirs used when FreeCAD omits them
@@ -1062,7 +1100,14 @@ geometry / port / NF2FF edits are shown as soon as the tree refreshes.
 Scene
   - Geometry: project boxes, cylinders, spheres, polygons and imported STL.
     Per-object colour, transparency and visibility from the project are used.
-  - Opacity: global geometry opacity (100 % = solid).
+  - Viewer colours: Settings → Viewer settings → 3D Design…
+    edits the background, X/Y/Z axes, ruler labels, domain/NF2FF/port outlines,
+    selection outline, geometry opacity and overlay transparency. The palette
+    applies live to this tab and its pop-out; Preview/Cancel/Save work like
+    Viewer settings. Per-object material colours stay in the project.
+  - Opacity: global geometry opacity (100 % = solid) is also available in the
+    scene panel; the saved default comes from Settings → Viewer settings →
+    3D Design…
   - Domain box: exact simulation area when the Mesh Viewer has a built CSX;
     otherwise the geometry bounds plus the project's boundary air margins.
     When it is switched off, the numeric ruler, the in-scene triad and the
@@ -1117,34 +1162,45 @@ Notes
 
 After a successful Run
   • Loads Touchstone (sparams.sNp) + simulation JSON from the work folder.
-  • Loaded files lists each entry as subpath relative to the work dir (full
-    path in the tooltip); click an entry to load it. It starts scoped to the
-    current project — "Scan work dir" lists the S-params of ALL projects in
-    the work directory.
-  • Marker style picks which format the marker list shows (dB, |S|,
-    Phase, Γ, Z, Y, VSWR, RL — or All formats for every format at once).
+  • Files & traces: up to four files. Add… opens a checkbox picker of the
+    current folder (Browse… adds another folder; no Ctrl-click needed);
+    Remove drops the selected file. Expand a file to see its S-parameters.
   • Plot |S| in dB (and other formats), Smith chart.
-  • Traces (check to show): tick every S-parameter that should be visible.
-    Only ticked traces are drawn; with no tick the plot shows a clear empty
-    state. Primary selects the trace for cursor/marker analysis and is drawn
-    only when its checkbox is ticked. Presets select groups; Single trace
-    checks the Primary trace.
+  • Marker style picks which format the marker list shows (dB, |S|, Phase,
+    Γ, Z, Y, VSWR, RL — or All formats for every format at once).
+  • Each trace has its own Smooth % (double-click the cell; 0 = raw;
+    mouse wheel over the cell changes it in 0.1 % steps). The active trace
+    drives markers/cursor/Q; click a trace row to make it active. Checkboxes
+    hide any trace or file, including the active one. The marker list shows
+    every visible trace of every loaded file. Smooth all visible… sets one
+    percentage (0.1 % steps) for all visible traces. |S| in dB and phase are
+    averaged separately, so fast phase rotation (cable/delay ripple) cannot
+    cancel the level; exported Touchstone/CSV/ASCII files stay raw.
+  • Reference: right-click a file → Set as reference (or Compare ▾). Delta
+    compares the active file with it; the other files are hidden in Delta
+    mode. Port mapping and comparison exports work as before.
+  • Zoom/pan: use the toolbar magnifier or hand. While either is active,
+    clicks control the view and do not add markers (the cursor readout pauses
+    too); adding, hiding, deleting or clearing markers keeps the current zoom.
+  • Presets select trace groups of the active file; Single trace checks the
+    active trace. Only ticked traces are drawn.
   • Marker: left-click the plot to snap a marker to the nearest data point.
   • Right-click the plot for smart markers: add here, delta marker from the
     selected marker, trace minimum/maximum, nearest peak/valley, the two
-    -3 dB points around the primary trace's peak/null (reflection uses the
+    -3 dB points around the active trace's peak/null (reflection uses the
     accepted power 1−|Sii|², the same response as the Q table), or the band
     center.
   • Resonances / Q… (toolbar Q…, right-click, or the analysis dialog) detects
-    f0, the 3-dB bandwidth and the loaded Q of the primary trace. Reflection
+    f0, the 3-dB bandwidth and the loaded Q of the active trace. Reflection
     (Sii) uses the accepted power 1−|Sii|²; transmission (Sij) uses the |Sij|
     peak. The table can mark every f0 on the plot and be copied.
     The marker list names the function (e.g. "S21 max", "S11 -3dB low",
     "S11 valley"); delta rows show the reference/target frequency, Δf and
     the dB difference only.
-  • Every marker lists its value for **all ticked traces** at that frequency
-    (one list row per trace, including "no data" for empty matrix cells).
-    Ticking another trace adds its rows; unticking one removes them.
+  • Every marker lists its value for **all visible traces of every loaded
+    file** at that frequency (one list row per trace, including "no data" for
+    empty matrix cells). Ticking another trace adds its rows; unticking one
+    removes them.
   • Cursor / markers show frequency + value. Click a marker row to highlight
     that marker in the plot; right-click a marker row for Copy marker value,
     Copy frequency or Delete marker (deletes the marker for all traces;
@@ -1191,18 +1247,24 @@ After a successful Run (with NF2FF enabled)
   • Plane cuts show the full 360° plane (phi0 half + phi0+180 mirror half);
     dB radial tick labels are placed at 90°.
   • Freq combo — select the evaluation frequency when several were computed.
-  • 3D checkbox — show the 3D pattern (downsampled for large grids); the
-    dedicated "3D Pattern" plot type always shows it (also in the pop-out
-    window). "3D field" selects Gain or Dmax. Absolute dBi scaling: the
-    "dBi min" slider sets the lower bound (max = pattern max); the window
-    maps to both the surface radius (0 at min, 1 at max) and the color scale
-    (colorbar in dBi, extend arrow when data lies below the window). Raise
+  • 3D pattern - rendered with VTK: fine sphere, smooth (Gouraud) shading,
+    true key/fill/rim lights, MSAA/FXAA, scalar bar and orientation marker.
+    Without OpenGL it falls back to the Matplotlib 3D view. The "3D Pattern"
+    opens an independent VTK window; 2D plots use the standard pop-out. "3D field" selects Gain or Dmax. Absolute dBi
+    scaling: the "dBi min" slider sets the lower bound (max = pattern max);
+    the window maps to both the surface radius (0 at min, 1 at max) and the
+    color scale (colorbar in dBi, extend arrow when data lies below the
+    window). Raise
     the slider to zoom the color gradient into a dBi range of interest.
     "cmap" (top button row, next to the 3D checkbox) selects the colormap of
     the surface and colorbar (viridis, plasma, inferno, turbo, jet, coolwarm,
     gray); it only appears while the 3D view is active and is mirrored in
     the pop-out window's top row.
     The 3D axes show no numbers — the colorbar is the dBi scale.
+    Navigation: left drag rotates, middle drag pans, mouse wheel or +/-
+    zooms; right-click opens the analysis dialog. In 3D, Home resets the
+    view and zoom; the disk exports a high-resolution PNG. The Matplotlib
+    pan/zoom/subplot/customize buttons are hidden there.
   • Markers — left-click a 2D plot to drop a marker (snaps to the nearest data
     point: angle + dBi on the cuts, frequency + dBi / % on the vs-f plots; the
     3D view takes no markers). All markers are listed on the left with their
@@ -1216,8 +1278,10 @@ After a successful Run (with NF2FF enabled)
   • VRV (F/B) — front-to-back ratio of the current polar cut:
     Gmax − gain at Gmax+180°, in dB and as linear ratio.
     Orange diamond marks the back lobe. Pattern-only, no S-parameters.
-  • Pop out graph — separate window for a large plot; its top row mirrors the
-    tab (Plot, Freq, cmap), so plot type and frequency stay selectable there.
+  • Pop out graph - separate window for a large plot. 2D: its top row mirrors
+    the tab (Plot, Freq, cmap). 3D: a second VTK window fixed to the 3D
+    pattern, mirroring Freq, cmap, field, dBi window, grid/wireframe and
+    camera/zoom in both directions.
   • Analysis menu (right-click any plot) — r min / r max / r step / label
     offset / Opening angle (HPBW) / VRV apply to the polar cuts; Clear markers
     and Pop out graph work on every plot. On the 3D and vs-frequency plots the
@@ -1436,11 +1500,52 @@ Typical workflow
      use 3D Pattern + Play for the presentation film.
   5. Export MP4/GIF and CSV; commit the sweep run to keep all point data.
 """,
-    "AI Assistant": """AI ASSISTANT — error analysis, safe fixes and optional Claude
+    "AI Add-on": """AI ADD-ON - optional OpenCode assistant and project generation
 
 What it is
+  • The base VisualopenEMS executable contains no OpenCode backend, no AI
+    dialogs and no PDF datasheet reader.
+  • The AI features are a separate add-on ZIP: VisualopenEMS_AI_v<version>.zip.
+  • Install with AI -> Install AI add-on... (or Help -> AI add-on...). The ZIP
+    is extracted to plugins/ai next to the EXE; restart afterwards.
+  • Without plugins/ai the AI menu has only Install/Help and no AI dock, no
+    network access, no OpenCode process and no local knowledge index.
+
+What the add-on contains
+  • OpenCode chat and run explanation.
+  • Project generation from a prompt, PDF datasheet or image.
+  • The local deterministic diagnosis and safe-fix UI.
+  • PyMuPDF/pypdf are inside the add-on for PDF text extraction.
+
+Security
+  • Install only the ZIP from the official Releases page and verify its
+    SHA-256 against SHA256SUMS.txt.
+  • The add-on runs in the GUI process with the same Windows permissions as
+    VisualopenEMS; it is not a sandbox.
+  • OpenCode runs in a neutral temp directory with a no-tools agent; the AI
+    never applies a project change, starts a simulation or writes a project
+    file without an explicit user action.
+  • Remove the add-on by closing VisualopenEMS and deleting the plugins/ai
+    folder. The base application keeps working.
+
+Versioning
+  • addon.json declares the add-on version and the minimum VisualopenEMS
+    version. A mismatch is reported after startup.
+  • Update the base and the add-on together; the release notes list the
+    matching ZIP.
+""",
+    "AI Assistant": """AI ASSISTANT - error analysis, safe fixes and optional OpenCode
+
+What it is
+  • Available only when the optional AI add-on is installed (AI -> Install AI
+    add-on...). The base executable has no AI dock and no OpenCode code.
   • A right-side dock (AI menu -> AI Assistant, Ctrl+Shift+A) with two parts:
     a deterministic run diagnosis and an optional language-model conversation.
+  • The dock starts at 420 px (minimum 400 px) and scrolls vertically when the
+    window is too short for all rows. The header keeps the title plus icon
+    buttons for AI settings and help; hover them for tooltips. Diagnosis and
+    chat use a 10 pt font, and the empty fixes section is hidden until a fix is
+    offered.
   • The dock is read-only: it can read the project summary, the last run report,
     filtered simulation-log lines, an optional script excerpt and matching
     excerpts from local OpenEMS/CSXCAD documentation. It never writes project
@@ -1449,17 +1554,16 @@ What it is
     button click and can be undone with AI -> Undo AI change.
 
 Two modes
-  Offline only (default)
+  Offline only (default-safe choice)
     • The deterministic diagnosis and safe fixes work without any provider.
     • Nothing leaves the computer.
-  Claude (Anthropic API)
-    • Sends the prompt shown in "What the AI sees…" to the Anthropic API with
-      the official Python SDK (`pip install anthropic`).
-    • Sign in once with `ant auth login`, or set ANTHROPIC_API_KEY. No key is
-      stored in VisualopenEMS.
+  OpenCode CLI
+    • Uses the locally installed `opencode` command and its existing login /
+      subscription. No API key is stored in VisualopenEMS.
     • The prompt is sent only when you click Explain last run or Send.
-    • Claude is given no tools: it cannot read files, run commands or change
-      anything on this computer. It only returns text.
+    • OpenCode runs in a neutral temporary directory with a per-request
+      "visualopenems" agent that denies every tool, so it cannot read or write
+      files or run shell commands.
 
 Where the data comes from
   • Project digest: name, unit, frequency range, mesh/solver settings, boundary,
@@ -1538,16 +1642,15 @@ Limitations and troubleshooting
     specific log line.
   • It cannot guarantee that an explanation is correct. Treat it as a ranked
     checklist, not as a replacement for the report or the solver log.
-  • SDK missing: run `pip install anthropic` in the VisualopenEMS Python
-    environment. Offline mode still works.
-  • Not signed in: run `ant auth login` once, or set ANTHROPIC_API_KEY, then
-    restart VisualopenEMS. AI settings -> Test Claude checks the sign-in
-    without sending project data.
+  • OpenCode not found: set the command in AI -> AI settings or use the full
+    executable path. Offline mode still works.
+  • OpenCode not logged in: run `opencode auth` (or sign in through the normal
+    OpenCode client) once; VisualopenEMS does not handle your password.
   • Timeout: increase the timeout in AI settings or choose a faster model.
   • No answer: check the timeout/log, try a smaller question, or switch to
     offline diagnosis.
-  • Model choice: leave the model empty for claude-opus-5-5, or enter another
-    Claude model ID (e.g. claude-sonnet-5-5) in AI settings.
+  • Model choice: leave the model empty for the OpenCode default, or enter a
+    provider/model ID in AI settings.
   • Local knowledge is lexical, not semantic: use concrete technical terms
     (PML, NF2FF, AddLumpedPort, end_criteria) for the best match. PDF, DOCX,
     images and binary files are not indexed. If no excerpt matches, the prompt
@@ -1561,15 +1664,54 @@ Limitations and troubleshooting
     "AI Project Generation": """AI PROJECT GENERATION — templates, proposals, preflight
 
 What it is
+  • Available only when the optional AI add-on is installed (AI -> Install AI
+    add-on...). Without it the template generator and OpenCode are absent.
   • AI -> Generate project... creates a new project from a validated template.
-  • AI -> Edit project with AI... asks Claude for a structured patch to the
+  • AI -> Generate from prompt / datasheet... builds a complete project from a
+    natural-language description and/or an attached PDF datasheet or image.
+  • AI -> Edit project with AI... asks OpenCode for a structured patch to the
     current project.
   • Both paths are review-first: the candidate is built on a copy, checked by
     the structural preflight, shown as a diff/summary, and only then applied.
   • The current project is never overwritten silently. A generated project
     replaces the editor only after a confirmation when unsaved changes exist.
 
+Prompt / datasheet project
+  • AI -> Generate from prompt / datasheet... (also the button in the AI
+    Assistant dock) opens one dialog with a prompt field and an optional
+    datasheet/image picker.
+  • The dialog starts compact (760x640; edit mode 720x600). The input and
+    result area scroll vertically when needed; the status line and the action
+    buttons stay fixed.
+  • Prompt: describe the simulation in words, e.g. "2.45 GHz probe-fed patch on
+    FR4, 1.6 mm, 50 ohm, S11 below -10 dB around 2.4-2.5 GHz". The AI returns a
+    complete structured project patch: materials, primitives, ports, mesh,
+    boundary and solver settings.
+  • Datasheet/image: choose a PDF, PNG, JPG, BMP, TIFF or WebP (up to 25 MB).
+    PDF text is extracted locally with PyMuPDF/pypdf and included in the prompt;
+    the file is also attached to the OpenCode request with --file. Images are
+    attached as-is and need a vision-capable model; without one, paste the
+    relevant dimensions into the prompt.
+  • The prompt starts from an empty project. The AI must add every material,
+    primitive and active port, use mm and Hz, and list missing/ambiguous
+    dimensions in "assumptions". The result is applied to a copy and preflighted;
+    the dialog shows the operation diff, assumptions and preflight result.
+  • Create project is enabled only when the preflight has no errors. The project
+    is new editor content, not a saved file; use File -> Save As afterwards.
+  • If OpenCode cannot answer (exhausted free quota, missing login or command),
+    the proposal pane shows the reason and a next step; nothing is applied.
+  • A full proposal can take a few minutes; project generation waits at least
+    300 s before it reports a timeout.
+  • If the model answers with one of the validated templates instead of a
+    free-form patch, the dialog uses the template fallback and shows its summary
+    and preflight result.
+  • Use What AI sees to inspect the exact prompt (including extracted datasheet
+    text and the attached file name) before sending it.
+
 Templates (Generate project)
+  • The dialog starts compact (700x600); the template form and review scroll
+    vertically when needed, while the status line and Preview / Create / Help /
+    Cancel buttons stay visible.
   • Probe-fed patch, Yagi-Uda, microstrip notch filter, open-stub band-pass,
     hairpin band-pass, GPS L1 CP patch, WR62 waveguide.
   • Each template exposes only a small set of parameters (frequency, substrate,
@@ -1581,7 +1723,7 @@ Templates (Generate project)
     is enabled only when the preflight has no errors; warnings are allowed.
 
 AI suggest
-  • Describe the target in natural language. Claude receives the template
+  • Describe the target in natural language. OpenCode receives the template
     catalogue and the parameter schema and must answer with one JSON object:
         {"template": "patch", "parameters": {...}, "assumptions": [...]}
   • The JSON is parsed defensively. Unknown templates/parameters or malformed
@@ -1611,6 +1753,8 @@ Preflight checks
   • duplicate/missing primitive, port and material names
   • primitive and port bounds against the estimated FDTD domain
   • port geometry, type and endpoint contact with metal (warning)
+  • waveguide-port dimensions (wg_a/wg_b for rect, wg_radius for circ, coax
+    radii ordering) for AI-created projects
   • active/excited port presence
   • start/target/stop frequencies, mesh cells and timestep settings
   • dump/NF2FF expression resolution
@@ -1639,9 +1783,12 @@ Limitations
 Typical workflow
   1. AI -> Generate project..., choose template or describe the design.
   2. Review parameters, press Preview / preflight, then Create project.
-  3. Save the new project with File -> Save As.
-  4. Build Mesh, then Run Simulation.
-  5. For later edits use AI -> Edit project with AI..., inspect the diff and
+  3. Or AI -> Generate from prompt / datasheet..., describe the simulation or
+     attach a datasheet/image, press Generate project proposal, review the
+     diff/preflight, then Create project.
+  4. Save the new project with File -> Save As.
+  5. Build Mesh, then Run Simulation.
+  6. For later edits use AI -> Edit project with AI..., inspect the diff and
      preflight, Apply, then rebuild/rerun.
 """,
     "AI Implementation": """AI IMPLEMENTATION — architecture, safety gates and data flow
@@ -1650,7 +1797,7 @@ What this topic covers
   • How the AI features are built, not just how to click them. It is the
     in-app summary of docs/AI_IMPLEMENTATION_EN.md (English) and
     docs/AI_IMPLEMENTATION_DE.md (German).
-  • Phase 1: deterministic run diagnosis, optional Claude explanation and
+  • Phase 1: deterministic run diagnosis, optional OpenCode explanation and
     validated safe fixes.
   • Phase 2: template-based project generation, structured project patches and
     the structural preflight.
@@ -1676,12 +1823,15 @@ Data flow (error assistant)
     -> app/ai/context.py: project digest + log/script + knowledge excerpts
     -> build_prompt() with fixed role/safety instructions and language
     -> app/ai/worker.py: AiWorker (QThread, streaming)
-    -> app/ai/backend.py: ClaudeBackend -> Anthropic Messages API (streaming)
+    -> app/ai/backend.py: OpenCodeBackend -> opencode run --format json
+       --agent visualopenems
     -> chat answer (read-only); user may select a FixProposal
     -> app/ai/fixes.py: validate/apply on a copy -> explicit Apply -> snapshot
 
 Data flow (generation and edits)
   Template form or AI suggestion -> template.build() -> preflight()
+  Prompt/datasheet -> project_creation_prompt() -> OpenCode (+ --file)
+    -> project patch JSON -> apply on copy -> preflight()
   Project instruction -> project patch JSON -> apply on copy -> preflight()
   Both -> diff/summary dialog -> explicit Create project / Apply
 
@@ -1691,12 +1841,13 @@ Module map
   app/ai/fixes.py          allow-list, range/type checks, deep-copy apply
   app/ai/context.py        compact digest, log/script excerpts, redaction
   app/ai/knowledge.py      local roots, safe scan, chunks, ranking, [K#] hits
-  app/ai/backend.py        AiBackend, ClaudeBackend, MockBackend, make_backend
+  app/ai/backend.py        AiBackend, OpenCode CLI, MockBackend, JSONL parsing
   app/ai/worker.py         QThread with streaming and cancel signals
   app/ai/templates.py      seven validated project templates
   app/ai/project_patch.py  declarative patch operations and validation
   app/ai/preflight.py      structural checks (no mesh, no solver)
   app/ai/generation.py     defensive JSON extraction and prompt builders
+  app/ai/documents.py      PDF text extraction and datasheet/image metadata
   app/ui/ai_panel.py       right-hand dock (diagnosis, chat, prompt preview)
   app/ui/ai_settings_dialog.py
   app/ui/project_generator.py
@@ -1714,19 +1865,25 @@ Deterministic diagnosis
   • Issues are sorted error -> warning -> info and deduplicated.
   • The LLM is asked to explain this diagnosis, not to replace it.
 
-Claude backend
-  • Uses the official Anthropic Python SDK: one streaming Messages API
-    request per question, default model claude-opus-5-5 (configurable).
-  • Text only: no tools are offered, so the model cannot read files, run
-    commands or reach the network on this computer.
-  • Credentials come from the SDK (ANTHROPIC_API_KEY, or an `ant auth login`
-    profile); VisualopenEMS stores no API key.
-  • Text is streamed to the chat; token counts are shown when the answer
-    ends. Refusals, auth/network errors and timeouts become readable errors.
-    On a safety refusal the API may retry on a fallback Claude model.
-  • Follow-up questions resend the earlier messages of the conversation,
-    kept in memory only (never written to disk). New/Open project, generated
-    project, applied patch and "New session" reset the conversation.
+OpenCode backend
+  • Command: opencode run --format json --agent visualopenems --title <title>
+    [--session <id>] [--model <id>] <prompt>. The prompt is passed as one
+    argument.
+  • A small opencode.json plus a minimal .git marker in the neutral temporary
+    directory defines the visualopenems agent with every tool permission
+    denied. The global OpenCode config and login are not modified. This stops
+    models from entering tool/MCP loops and keeps requests text-only.
+  • On Windows the npm .cmd shim is resolved to the real opencode.exe next to
+    it, because cmd.exe would mangle multi-line prompts.
+  • Uses the existing OpenCode login/subscription; VisualopenEMS stores no
+    API key.
+  • Runs in a neutral temporary directory with stdin disabled, a hidden
+    console window, UTF-8 streams and a configurable timeout. Project
+    generation uses at least 300 s.
+  • JSONL events: text -> streamed to the chat; step_finish -> tokens/cost;
+    error -> readable failure. Unknown lines are ignored.
+  • The returned session ID gives follow-up questions continuity. New/Open
+    project, generated project and applied patch reset the session.
 
 Context, prompt and redaction
   • The project digest contains names, units, frequency range, boundary/PML,
@@ -1820,13 +1977,25 @@ Structural preflight
   • Errors block Apply/Create; warnings do not. It is not a mesh build and not
     an EM simulation.
 
+MCP (optional, off by default)
+  • Settings -> MCP (AI control) has the master switch "Enable MCP server and
+    GUI control" and the separate "Allow MCP clients to control this running
+    window (live bridge)" option. Both are off unless explicitly enabled.
+  • While the bridge is listening, a red MCP ACTIVE badge is shown in the
+    status bar and [MCP ACTIVE] is added to the window title; the Settings
+    menu also shows MCP: ACTIVE and opens the dialog. With only the master
+    switch on, an orange MCP ENABLED (no GUI bridge) badge is shown instead.
+  • The headless server refuses to start while MCP is off (fail closed);
+    --force is only for development and the shipped tutorials. Solver runs
+    still require confirm=true, and the bridge is loopback-only with a random
+    per-session token.
+
 Settings (app_settings.json, git-ignored)
-  ai_provider (offline|claude, default offline), ai_model, ai_timeout_s,
+  ai_provider (offline|opencode), ai_opencode_cmd, ai_model, ai_timeout_s,
   ai_answer_language, ai_max_log_lines, ai_include_script,
-  ai_knowledge_enabled, ai_knowledge_paths, ai_knowledge_max_chars.
-  An old "opencode" provider setting is read as offline.
-  Test Claude only reads the model's metadata to check the sign-in; it sends
-  no prompt or project data.
+  ai_knowledge_enabled, ai_knowledge_paths, ai_knowledge_max_chars,
+  mcp_enabled (default false), mcp_live_bridge (default true).
+  Test OpenCode only checks whether the command resolves; it sends no prompt.
   Check sources builds the local index and shows a sample; it sends nothing.
   Offline mode keeps diagnosis, fixes, templates, validation and preflight.
 
@@ -2030,12 +2199,19 @@ Buttons / controls
     reference maps to the "size" length). A dump without a 3-component field
     array disables the checkbox. All vector settings are remembered across
     sessions (also mirrored to the pop-out and to the default in
-    Settings → Field Viewer).
+    Settings → Viewer settings → Field Viewer… → tab Viewer).
   • "View" (top row, right): standard view of the 3D pane — Isometric, From
     ±X / ±Y / ±Z, or "Fit (keep direction)" (only fits the camera, like the old
     Reset view). Picking one applies it immediately **and is remembered**: every
     field loaded afterwards starts in that view (same setting as Settings →
-    Field Viewer → "Default view"; the pop-out mirrors it).
+    Viewer settings → Field Viewer… → tab Viewer → "Default view"; the pop-out
+    mirrors it).
+  • Viewer colours: Settings → Viewer settings → Field Viewer… → tab Colours
+    edits the background, geometry ghosts, X/Y/Z axes and ruler, field
+    outline, colour-bar text, geometry opacity and surface transparency. The
+    palette applies live to the Field Viewer and its pop-out; the same Viewer
+    settings submenu has separate entries for 3D Design, 3D Antenna Pattern
+    and Mesh-Viewer.
   • Next to it the bold box tells **which field is on screen**: the loaded file
     name without the frame number, e.g. "Field: E_substrate [V/m]". Hover it for
     the file name, the series length (frames) and the array.
@@ -2067,8 +2243,8 @@ Buttons / controls
     <name>.series.json by the export (frequency-domain steps show "f = … GHz").
   • Film mode: "fps" sets the speed (1–60), "Loop" repeats the sequence,
     "Auto-play" (default OFF) starts immediately after loading/exporting a
-    series; the default can be changed in Settings → Settings… → Field Viewer
-    (toggling the checkbox here is remembered too). During playback the colour
+    series; the default can be changed in Settings → General Settings… →
+    Field Viewer (toggling the checkbox here is remembered too). During playback the colour
     range follows each frame (Auto); untick Auto to freeze it for a stable
     comparison across frames.
     With Loop off the playback stops on the last frame.
@@ -2345,7 +2521,14 @@ design frequency.
      comes out distorted even though the plot looks fine (a dipole then reads
      e.g. Dmax 3.3 dBi / 45° beamwidth instead of 2.1 dBi / 78°).
      "Fit NF2FF to Geometry" sets the centre to the box centre; a run warns and
-     snaps it back if a project still carries a stale centre.
+     snaps it back if a project still carries a stale centre. The pre-run
+     check shows this before the run and can centre the box for you.
+   - Timesteps: a run that stops after a few hundred steps cannot radiate a
+     usable pattern. The pre-run check compares NrTS with the mesh/sweep
+     recommendation and with three excitation periods; "Apply fixes and
+     continue" raises it. If the dialog says the NF2FF box is inside the
+     reactive near field, enlarge the air margin or use Antenna simulation
+     mode and rebuild the mesh before expecting a reliable absolute pattern.
    • Equal margins: give the box the SAME stand-off on all six faces (centred
      on the geometry). A one-sided box sits close to the structure on the near
      faces (reactive near field) and tilts the pattern. This is a recommendation

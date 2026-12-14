@@ -21,7 +21,7 @@
 
 A standalone desktop GUI that takes 3D structures from **FreeCAD**, builds an **openEMS/CSXCAD** simulation model, runs **FDTD** simulations via Python bindings, and post-processes **S-parameters**, **field dumps**, and **NF2FF far-field patterns**.
 
-An optional AI assistant diagnoses failed runs, proposes validated fixes, generates projects from templates and applies structured project patches — always under explicit user review, without autonomous file writes or solver runs.
+An optional, separately installed AI add-on diagnoses failed runs, proposes validated fixes, generates projects from templates, prompts and datasheets/images, and applies structured project patches - always under explicit user review, without autonomous file writes or solver runs. The base executable contains no AI/OpenCode/PDF code; install the add-on only if you want it.
 
 Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 
@@ -131,8 +131,8 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 
 ### Post-Processing
 
-- **S-Parameter Viewer** — Touchstone/JSON import, Smith chart, |S| dB, phase, VSWR; interactive markers with right-click smart functions (trace min/max, nearest peak/valley, -3 dB points, band center, delta marker from the selected reference); the marker list shows the value for every ticked trace at each marker frequency and updates when traces are ticked/unticked; marker list selection highlights the plot, markers are saved in the project JSON, and marker rows can copy their value/frequency; closing the GUI with unsaved marker/settings changes asks Save/Discard/Cancel; auto-opens after simulation. **Export…** writes Touchstone (.sNp), CSV (frequency + every Sij as dB/phase/real/imaginary) and ASCII tables; the suggested file name follows the currently loaded file.
-- **Antenna Viewer** — 3D gain pattern (axes labelled x/y/z), E/H cuts (Az/El), directivity, gain, radiation efficiency; HPBW and front-to-back analysis; **axial ratio** and **phase center** from the stored `E_theta`/`E_phi` (no re-run), including an **AR-vs-θ cut** at a selectable azimuth; pop-out plot windows
+- **S-Parameter Viewer** — Touchstone/JSON import, Smith chart, |S| dB, phase, VSWR; interactive markers with right-click smart functions (trace min/max, nearest peak/valley, -3 dB points, band center, delta marker from the selected reference); the marker list shows the value for every visible trace of every loaded file at each marker frequency and updates when traces are ticked/unticked; marker list selection highlights the plot, markers are saved in the project JSON, and marker rows can copy their value/frequency; closing the GUI with unsaved marker/settings changes asks Save/Discard/Cancel; auto-opens after simulation. **Files & traces** holds up to four files; **Add…** opens a checkbox picker (Browse… for another folder), **Remove** drops the selected file. Expand a file and double-click a trace's **Smooth %** cell (or scroll over it in 0.1 % steps) to set its own smoothing (0 = raw); the active trace drives markers/cursor/Q and can be hidden like any row. The marker list shows every visible trace of every loaded file. **Smooth all visible…** sets one percentage (0.1 % steps) for all visible traces. |S| in dB and phase are averaged separately, so fast phase rotation (cable/delay ripple) cannot cancel the level, and exports stay raw. Right-click a file → **Set as reference**; Delta compares the active file with it. Zoom/pan with the toolbar; while active, clicks control the view instead of adding markers, and adding/hiding/deleting markers keeps the current zoom. **Export…** writes Touchstone (.sNp), CSV (frequency + every Sij as dB/phase/real/imaginary) and ASCII tables; the suggested file name follows the currently loaded file.
+- **Antenna Viewer** — VTK 3D gain pattern with a fine sphere, Gouraud shading, true key/fill/rim lighting, MSAA/FXAA, scalar bar and orientation marker (Matplotlib 3D fallback without OpenGL); axes labelled x/y/z, E/H cuts (Az/El), directivity, gain, radiation efficiency; HPBW and front-to-back analysis; **axial ratio** and **phase center** from the stored `E_theta`/`E_phi` (no re-run), including an **AR-vs-θ cut** at a selectable azimuth; pop-out plot windows for 2D plots and an independent VTK window for the 3D pattern
 - **NF2FF Summary** — gain/directivity/efficiency plot per frequency
 - **3D Design** — embedded read-only VTK view of the current project geometry
   (including imported STL), ports, NF2FF box and domain; per-object colours,
@@ -198,11 +198,17 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 
 ### AI Assistance
 
-- **AI error assistant** — the **AI** dock (Ctrl+Shift+A) diagnoses the last
+- **Optional add-on** - the base executable contains no OpenCode backend, no
+  AI dock/dialogs and no PyMuPDF/pypdf. Install
+  `VisualopenEMS_AI_v<version>.zip` via **AI → Install AI add-on…** (or extract
+  it into `plugins/ai` next to the EXE) and restart. Delete `plugins/ai` to
+  remove it. The add-on is version-checked and AI stays in offline mode until
+  you enable OpenCode in AI settings. See [AI add-on](docs/AI_ADDON_EN.md).
+- **AI error assistant** - the **AI** dock (Ctrl+Shift+A) diagnoses the last
   run without network access: exit code, missing S-parameters, convergence,
   passivity, port and NF2FF settings, timestep budget and target-frequency
-  checks. An optional explanation uses **Claude** through the Anthropic API
-  (text only, no tools); no API key is stored.
+  checks. An optional explanation uses the local **OpenCode CLI** and its
+  existing login/subscription; no API key is stored.
 - **Local OpenEMS/CSXCAD knowledge** — the assistant retrieves cited excerpts
   from the installed openEMS/CSXCAD packages, openEMS tutorials/docs/include,
   VisualopenEMS docs/examples/help and easyMesh. Indexing and ranking run
@@ -214,11 +220,17 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
   fields can be changed. Every proposal shows an exact field diff, is validated
   on a deep copy (JSON round-trip plus variable/port resolution) and is applied
   only on an explicit click. **AI → Undo AI change** restores one level.
-- **Project generation** — **AI → Generate project…** builds a new project from
+- **Project generation** - **AI → Generate project…** builds a new project from
   seven validated templates (patch, Yagi, microstrip notch, open-stub
   band-pass, hairpin band-pass, GPS L1 patch, WR62 waveguide), with a parameter
-  form, optional Claude JSON suggestion and structural preflight.
-- **Structured project edits** — **AI → Edit project with AI…** asks for a
+  form, optional OpenCode JSON suggestion and structural preflight.
+- **Prompt/datasheet projects** - **AI → Generate from prompt / datasheet…**
+  (also a button in the AI dock) builds a complete project from a natural-language
+  description and/or an attached PDF datasheet or image. PDF text is extracted
+  locally; images are attached with OpenCode `--file` and need a vision-capable
+  model. The structured patch is preflighted and shown as a diff before it
+  replaces the editor; nothing is saved automatically.
+- **Structured project edits** - **AI → Edit project with AI…** asks for a
   declarative patch (variables, ports, materials, primitives, mesh/solver
   fields), rejects unknown operations and fields, applies it to a copy and
   shows a diff plus preflight before Apply. No free-form Python and no
@@ -227,7 +239,7 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
   bounds, ports, mesh/solver settings, boundaries and NF2FF before a generated
   project or patch can be applied.
 - **Offline by default** — diagnosis, fixes, templates, patch validation,
-  preflight and local knowledge retrieval work without Claude. Data is sent
+  preflight and local knowledge retrieval work without OpenCode. Data is sent
   only when you press **Explain last run**, **Send**, **AI suggest** or **Ask AI
   for proposal**; **What AI sees…** shows the exact redacted prompt.
 
@@ -349,7 +361,7 @@ VisualopenEMS/
 │   │   ├── fixes.py               # Allow-list, validation, safe apply
 │   │   ├── context.py             # Project digest, log/script excerpts, redaction
 │   │   ├── knowledge.py           # Read-only local OpenEMS/CSXCAD knowledge index
-│   │   ├── backend.py             # AiBackend, ClaudeBackend (Anthropic SDK), MockBackend
+│   │   ├── backend.py             # AiBackend, OpenCode CLI adapter, MockBackend
 │   │   ├── worker.py              # QThread with streaming and cancellation
 │   │   ├── templates.py           # Seven validated project templates
 │   │   ├── project_patch.py       # Structured project patch operations
@@ -426,7 +438,7 @@ VisualopenEMS/
 | **h5py** | ≥ 3.7 | [h5py.org](https://www.h5py.org/) |
 | **scikit-rf** | ≥ 0.29 | [scikit-rf.org](https://scikit-rf.org/) |
 | **easyMesh4openEMS** | fork (this repo) | [github.com/istra711/easyMesh4openEMS](https://github.com/istra711/easyMesh4openEMS) |
-| **anthropic** (optional) | latest | Anthropic Python SDK for Claude — only for AI explanations, template suggestions and project patches; offline diagnosis needs no provider |
+| **OpenCode CLI** (optional) | latest | [opencode.ai](https://opencode.ai) — only for AI explanations, template suggestions and project patches; offline diagnosis needs no provider |
 
 ### openEMS 0.37 side-by-side
 
@@ -573,20 +585,19 @@ system Python. Activate `.venv` (`source .venv/bin/activate`) and use
 `python -m pip`, not bare `pip`. Do not use `sudo pip` or
 `--break-system-packages`; the Linux guide explains why and how to fix it.
 
-### Optional: enable Claude for AI features
+### Optional: install OpenCode for AI features
 
 The deterministic AI diagnosis, safe fixes, templates, patch validation,
 preflight and local knowledge retrieval work without any provider. For
-natural-language explanations and AI proposals, install the Anthropic SDK and
-sign in once (or set `ANTHROPIC_API_KEY`):
+natural-language explanations and AI proposals, install the
+[OpenCode CLI](https://opencode.ai) using its official instructions and sign in
+once. Check that the command resolves:
 
 ```bash
-python -m pip install anthropic
-ant auth login
+opencode --version
 ```
 
-Then choose **Claude (Anthropic API)** in **AI → AI settings…** and press
-**Test Claude**.
+If it is not on `PATH`, set the full executable path in **AI → AI settings…**.
 
 ---
 
@@ -698,9 +709,9 @@ a staged result or generates free-form Python.
 
 | Workflow | Entry point | What it does |
 |----------|-------------|--------------|
-| Error analysis | **AI → AI Assistant** (Ctrl+Shift+A), **AI → Explain last run…**, failure boxes | Deterministic diagnosis of the last run plus an optional Claude explanation and a small set of validated fixes. |
+| Error analysis | **AI → AI Assistant** (Ctrl+Shift+A), **AI → Explain last run…**, failure boxes | Deterministic diagnosis of the last run plus an optional OpenCode explanation and a small set of validated fixes. |
 | Project generation | **AI → Generate project…** | Builds a new project from a validated template or an AI JSON suggestion, runs the structural preflight and installs it as unsaved editor content. |
-| Project editing | **AI → Edit project with AI…** | Asks Claude for a declarative project patch, validates it on a copy, preflights it and shows a diff before Apply. |
+| Project editing | **AI → Edit project with AI…** | Asks OpenCode for a declarative project patch, validates it on a copy, preflights it and shows a diff before Apply. |
 
 ### Error assistant
 
@@ -710,7 +721,7 @@ The dock has two layers:
    findings: solver exit code, missing S-parameters, `max_timesteps`,
    energy/end-criterion convergence, passivity, inactive/unexcited ports,
    target frequency outside the sweep and NF2FF flag mismatches.
-2. **Optional Claude explanation** receives the compact project digest, the
+2. **Optional OpenCode explanation** receives the compact project digest, the
    run report, filtered log lines and an optional `project_run.py` excerpt. It
    explains and prioritizes the findings; it does not replace them.
 
@@ -774,35 +785,71 @@ an EM simulation.
   text files and ranks them in memory. It does not download anything, does not
   execute source files and does not write an index. Only the selected excerpts
   are inserted into the prompt; **Sources…** shows their paths and line ranges.
-- **Text only.** Claude is called through the official Anthropic Python SDK
-  with no tools, so it cannot read files, run commands or reach anything on
-  this computer; it only returns text. VisualopenEMS stores no API key.
-- **Offline by default.** A new installation (and any old OpenCode setting)
-  starts in offline mode. Diagnosis, safe fixes, templates, patch validation,
-  preflight and local knowledge retrieval remain fully available, and nothing
-  leaves the computer until you choose Claude in **AI → AI settings…**.
+- **Neutral process.** OpenCode runs in a temporary directory with stdin
+  disabled, hidden console and a timeout, using its own login/subscription.
+  VisualopenEMS stores no API key.
+- **Offline mode.** Without OpenCode, diagnosis, safe fixes, templates, patch
+  validation, preflight and local knowledge retrieval remain fully available.
 
-With Claude enabled, the prompt shown in **What AI sees…** is sent to
-Anthropic. Conversation history for follow-up questions is kept in memory only.
-For confidential designs, stay in offline mode or use Claude only under your
-organization's agreement with Anthropic.
+OpenCode's own permissions and sandbox are outside VisualopenEMS's control.
+For sensitive environments use offline mode, restrict the OpenCode
+configuration or run the application in an isolated account/VM.
 
-### Optional Claude setup
+### Optional OpenCode setup
 
-Claude is only needed for natural-language explanations, AI template
-suggestions and AI project patches. Install the SDK in the VisualopenEMS Python
-environment and sign in once (or set `ANTHROPIC_API_KEY` instead):
+OpenCode is only needed for natural-language explanations, AI template
+suggestions and AI project patches. Install the CLI using the official
+instructions at [opencode.ai](https://opencode.ai), sign in once, and check the
+command:
 
 ```powershell
-pip install anthropic
-ant auth login
+opencode --version
 ```
 
-Then choose **Claude (Anthropic API)** in **AI → AI settings…**. The same
-dialog sets the model (empty = `claude-opus-5-5`), timeout, answer language,
-log-line limit and whether the generated script is included. **Test Claude**
-only reads the model's metadata to check the sign-in; it sends no prompt or
-project data.
+If the command is not on `PATH`, set the full executable path in **AI → AI
+settings…**. The same dialog selects offline/OpenCode mode, model, timeout,
+answer language, log-line limit and whether the generated script is included.
+**Test OpenCode** only checks that the command resolves; it sends no prompt.
+
+### MCP server (prototype)
+
+An optional headless MCP server exposes the project lifecycle to external
+clients such as Claude Desktop, Claude Code or Cursor. It reuses the project,
+patch, preflight, mesh, runner, report and diagnosis code. Solver runs require
+`confirm=true` and are polled through a job model; `mode="setup_only"` builds
+CSX and mesh without a solver, and projects can be opened read-only. Finished
+jobs are persisted in a server-owned state folder, so their job IDs and results
+survive a restart; interrupted jobs are marked failed and not resumed. Results
+can be evaluated from `sparams.json` or directly from Touchstone files, and old
+uncommitted setup staging folders are cleaned up automatically. When the GUI is
+running, a loopback-only live bridge reports its state, opens projects with
+`live=true`, reads unsaved GUI state and applies in-memory patches; headless
+writes are protected by `E_GUI_DIRTY`. Local OpenEMS/VisualopenEMS documentation is available through a
+cited read-only knowledge search.
+
+- **Off by default.** Enable MCP in **Settings → MCP (AI control)** before
+  starting the server. While the GUI live bridge is active, a red **MCP
+  ACTIVE** badge and `[MCP ACTIVE]` in the window title make it visible; the
+  Settings menu shows the same state. Without the master switch,
+  `python -m app.mcp` refuses to start; `--force` is only for development and
+  the shipped tutorials.
+- Isolated environment: `.venv-mcp` via `requirements-mcp.txt`, plus the local
+  openEMS/CSXCAD wheels and easyMesh for templates, `level="build"` and runs.
+- Run: `tools\visualopenems_mcp.bat --allow-root C:\EM\Projects`. Job records default to
+  `%LOCALAPPDATA%\VisualOpenEMS\mcp-jobs`; use `--job-dir <folder>` or
+  `VISUALOPENEMS_MCP_JOB_DIR` to move them, `--no-job-persistence` to disable them.
+  The GUI live bridge is detected via `%LOCALAPPDATA%\VisualOpenEMS\gui-bridge.json`;
+  `--no-gui-bridge` disables detection. `--transport http` (streamable HTTP at
+  `/mcp`) or `--transport sse` enables network transports; they have no built-in
+  auth and bind to `127.0.0.1` by default.
+- Tools: `voems_template_list`, `voems_project_create`, `voems_project_open`,
+  `voems_project_get`, `voems_project_patch`, `voems_geometry_import`,
+  `voems_mesh_validate`, `voems_mesh_refine`, `voems_simulation_run`,
+  `voems_sweep_run`, `voems_job_status`, `voems_job_cancel`,
+  `voems_bridge_status`, `voems_knowledge_search`, `voems_results_summary`,
+  `voems_results_export`, `voems_diagnose_run`.
+- Guide: [MCP prototype (EN)](docs/MCP_PROTOTYPE_EN.md) and
+  [MCP-Prototyp (DE)](docs/MCP_PROTOTYPE_DE.md).
 
 ### Documentation and implementation
 
@@ -837,7 +884,8 @@ project data.
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Window state is remembered across sessions: geometry (including maximised state), splitter sizes, Project/Geometry and log-panel visibility, the last active tab, and the size/position of the main Settings, Viewer settings and Display dialogs.
+Window state is remembered across sessions: geometry (including maximised state), splitter sizes, Project/Geometry and log-panel visibility, the last active tab, and the size/position of the General Settings, Field Viewer settings and Display
+dialogs.
 
 ### Keyboard Shortcuts
 
@@ -870,7 +918,7 @@ Window state is remembered across sessions: geometry (including maximised state)
 - **Chat** asks free-form questions about the current project and run. The
   answer is streamed; **Stop** cancels. **What AI sees…** shows the exact
   redacted prompt before anything is sent.
-- **Settings** selects offline/Claude mode, model, timeout, answer
+- **Settings** selects offline/OpenCode mode, command, model, timeout, answer
   language, log-line limit and script inclusion.
 - The dock never writes files, builds a mesh, starts a run or commits results.
 
@@ -901,7 +949,7 @@ azimuth; the data comes from the `nf2ff.json` of the last run.*
   and *Vectors* sections; a compact action bar on top and the playback bar at
   the bottom. Slice/iso controls appear only for those representations.
 - **Field indicator** in the page header, e.g. `Field Viewer (J_tee [A/m²])`
-- **Layout modes** in *Viewer settings*: **B** = docked display panel,
+- **Layout modes** in *Field Viewer settings → Viewer*: **B** = docked display panel,
   **C** = minimal UI with a `Display…` popup, leaving the full width to the viewer
 - **Export ▾** menu with per-step series and step-stride options
 - **Slices and iso-surfaces** of the field dumps, per-axis navigation
@@ -914,13 +962,22 @@ azimuth; the data comes from the `nf2ff.json` of the last run.*
 - **Streamlines** — field lines traced through the volume and drawn as tubes,
   coloured from a seed plane through the centre; enabled when the dump carries
   the `field` vector array
-- **Viewer settings** (three tabs: *Viewer*, *Colour*, *Colour bar*) — layout
-  (B/C), playback (fps, Loop, Auto-play), standard view, vector-arrow default,
-  the colour scale (map, reverse, colour steps), the colour bar (position, width,
-  height, font, label size) and its title (left/right, x/y, text size, rotation)
-  with live preview under *Settings → Viewer settings…*; a **Preview** button
-  applies changes without saving, **Cancel** restores them; remembered across
-  sessions
+- **Field Viewer settings** under *Settings → Viewer settings → Field
+  Viewer…* (tabs: *Colours*, *Viewer*, *Colour Scale*, *Mouse*) —
+  colours/opacity, layout (B/C), playback (fps, Loop, Auto-play), standard
+  view, vector-arrow default, the colour scale (map, reverse, colour steps),
+  the colour bar (position, width, height, font, label size) and its title
+  (left/right, x/y, text size, rotation) and 3D mouse navigation, with live
+  preview; **Preview** applies changes without saving, **Cancel** restores
+  them; remembered across sessions
+- **Viewer colours** under *Settings → Viewer settings* — separate entries for
+  the VTK Field Viewer, 3D Design and Antenna Pattern 3D, plus
+  **Mesh-Viewer**. Each entry opens its own dialog with colours (background,
+  axes, geometry/overlays, selection, colour-bar text and orientation
+  markers), **opacity** and **transparency** values, live preview, per-tab
+  reset and pop-out mirroring. The **Mesh-Viewer** page holds the 2D Mesh
+  Viewer overlays, critical-cell threshold and the 3D Design mesh-plane
+  colour/opacity.
 - **Series playback** over the time or frequency steps, with an arrow-motion
   readout per step
 - **Export** — VTK rectilinear grids (`.vtr`) plus a ParaView collection
@@ -1155,6 +1212,12 @@ opens the online copy.
 | [docs/ANLEITUNG_DE.md](docs/ANLEITUNG_DE.md) | Full guide (DE) |
 | [docs/AI_IMPLEMENTATION_EN.md](docs/AI_IMPLEMENTATION_EN.md) | AI implementation: architecture, data flow, safety gates, backend, patches, preflight, tests, extension guide (EN) |
 | [docs/AI_IMPLEMENTATION_DE.md](docs/AI_IMPLEMENTATION_DE.md) | KI-Implementierung: Architektur, Datenfluss, Sicherheitsschranken, Backend, Patches, Preflight, Tests, Erweiterungen (DE) |
+| [docs/MCP_INTEGRATION_EN.md](docs/MCP_INTEGRATION_EN.md) | MCP integration concept and tool reference: architecture, 17 tools, jobs, live GUI bridge, knowledge search, safety gates, client setup, roadmap (design draft, EN) |
+| [docs/MCP_INTEGRATION_DE.md](docs/MCP_INTEGRATION_DE.md) | MCP-Integrationskonzept und Tool-Referenz: Architektur, 17 Tools, Jobs, Live-GUI-Bridge, Knowledge-Suche, Sicherheit, Client-Einrichtung, Roadmap (Entwurf, DE) |
+| [docs/MCP_PROTOTYPE_EN.md](docs/MCP_PROTOTYPE_EN.md) | MCP prototype: installation, launcher, seventeen tools incl. solver jobs, setup-only builds, read-only projects, persistent jobs, Touchstone-only evaluation, live GUI bridge, knowledge search, sweeps, STL/STEP/CST/Gerber/KiCad import, mesh refine, results/export and diagnosis, client setup, tests and limits (EN) |
+| [docs/MCP_PROTOTYPE_DE.md](docs/MCP_PROTOTYPE_DE.md) | MCP-Prototyp: Installation, Launcher, siebzehn Tools inkl. Solver-Jobs, Setup-only-Läufen, Read-only-Projekten, persistenten Jobs, Touchstone-Auswertung, Live-GUI-Bridge, Knowledge-Suche, Sweeps, STL/STEP/CST/Gerber/KiCad-Import, Mesh-Refine, Ergebnisse/Export und Diagnose, Client-Einrichtung, Tests und Grenzen (DE) |
+| [docs/MCP_TUTORIAL_EN.md](docs/MCP_TUTORIAL_EN.md) | MCP tutorial: real 2.45 GHz FR4 patch project created over MCP, with mesh build, setup-only/full run, results, diagnosis, export, project layout and reproducible script (EN) |
+| [docs/MCP_TUTORIAL_DE.md](docs/MCP_TUTORIAL_DE.md) | MCP-Tutorial: echtes 2,45-GHz-FR4-Patchprojekt über MCP angelegt, mit Mesh-Bau, Setup-only-/Voll-Lauf, Ergebnissen, Diagnose, Export, Projektstruktur und reproduzierbarem Skript (DE) |
 | [docs/LINUX.md](docs/LINUX.md) | Linux install from source: venv/PEP 668, openEMS 0.37, easyMesh, FreeCAD, path configuration and native build |
 | [docs/OPENEMS_037.md](docs/OPENEMS_037.md) | Detailed openEMS 0.37 installation: Python 3.13 venv, wheels, DLLs, GUI paths, first run, troubleshooting and switch-back |
 | [docs/P0-ENGINE-COMPARISON.md](docs/P0-ENGINE-COMPARISON.md) | openEMS 0.37 vs 0.0.36: patch, Wilkinson, Hairpin and Horn benchmarks, limits and reproduction |
@@ -1176,6 +1239,18 @@ All four are generated from the Markdown sources with
 `python examples/build_anleitung_docx.py --all --odt` (the ODT step uses a
 headless LibreOffice and is skipped when none is installed; `--md` / `--docx`
 build a single file).
+
+The MCP design documents are available in the same formats:
+[MCP_INTEGRATION_DE.docx](docs/MCP_INTEGRATION_DE.docx) ·
+[MCP_INTEGRATION_DE.odt](docs/MCP_INTEGRATION_DE.odt) ·
+[MCP_INTEGRATION_EN.docx](docs/MCP_INTEGRATION_EN.docx) ·
+[MCP_INTEGRATION_EN.odt](docs/MCP_INTEGRATION_EN.odt).
+
+The Phase-0 prototype guide is also available as Word and LibreOffice files:
+[MCP_PROTOTYPE_DE.docx](docs/MCP_PROTOTYPE_DE.docx) ·
+[MCP_PROTOTYPE_DE.odt](docs/MCP_PROTOTYPE_DE.odt) ·
+[MCP_PROTOTYPE_EN.docx](docs/MCP_PROTOTYPE_EN.docx) ·
+[MCP_PROTOTYPE_EN.odt](docs/MCP_PROTOTYPE_EN.odt).
 
 ---
 

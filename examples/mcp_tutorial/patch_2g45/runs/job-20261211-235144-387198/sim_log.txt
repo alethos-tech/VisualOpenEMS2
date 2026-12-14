@@ -1,0 +1,541 @@
+FDTD excitation = gauss (f0=2.45e+09 Hz, fc=3e+08 Hz)
+Registered easyMesh primitives: 5
+min_cellsize: 0.25
+mesh_res: 6.118213428571428
+num_lines: 5
+max_res: 0.3125
+max_cellsize: 6.118213428571428
+min_cellsize: 0.25
+mesh_res: 6.118213428571428
+num_lines: 5
+max_res: 0.3125
+max_cellsize: 6.118213428571428
+Mesh setup: {
+  "start_frequency": 2150000000.0,
+  "stop_frequency": 2750000000.0,
+  "drawing_unit": 0.001,
+  "mesh_resolution": "high",
+  "boundary_distance": [
+    27.25385981818182,
+    27.25385981818182,
+    27.25385981818182,
+    27.25385981818182,
+    27.25385981818182,
+    27.25385981818182
+  ],
+  "smooth_metal_edge": "one_third_two_thirds",
+  "skip_solid_metal_wall_gaps": false,
+  "skip_waveguide_port_gaps": false,
+  "use_circle_detection": false,
+  "use_arc_detection": false,
+  "handle_closely_placed_edges": true,
+  "num_lines": 5,
+  "dirs": "xyz",
+  "coord_system": "cartesian",
+  "max_grading_ratio": 2.0,
+  "target_frequency": 2450000000.0,
+  "min_cellsize": 0.25,
+  "boundary_conditions": {
+    "BoundaryCond": [
+      "MUR",
+      "MUR",
+      "MUR",
+      "MUR",
+      "PEC",
+      "MUR"
+    ]
+  },
+  "auto_mesh_lines": {
+    "x": [
+      -52.73130605350547,
+      -46.61309262493404,
+      -40.71379336891657,
+      -36.175870864287745,
+      -32.6851612453425,
+      -30.0,
+      -27.3148387546575,
+      -25.249330104394033,
+      -23.660477296499064,
+      -22.438282828887544,
+      -21.498133238417147,
+      -20.774941245747613,
+      -20.21863971292489,
+      -19.790715456907414,
+      -19.461542952278585,
+      -19.0,
+      -18.51260790729445,
+      -18.14193326627369,
+      -17.79391096442642,
+      -17.341481972024972,
+      -16.753324281903087,
+      -15.988719284744638,
+      -14.994732788438656,
+      -13.702550343240876,
+      -12.022713164483765,
+      -9.83892483209952,
+      -7.0,
+      -4.204886524659443,
+      -1.4097730493188898,
+      1.3853404260216635,
+      4.180453901362219,
+      6.975567376702774,
+      9.770680852043325,
+      11.933791383893816,
+      13.607801120629968,
+      14.90330061426432,
+      15.905874793599207,
+      16.681756984219902,
+      17.282204498359693,
+      17.746884860397937,
+      18.106496373109977,
+      18.492482862353256,
+      19.0,
+      19.659772278940768,
+      20.10288980004112,
+      20.517476241563767,
+      20.83638888888888,
+      21.352777777777774,
+      21.75,
+      22.055555555555557,
+      22.36111111111111,
+      22.666666666666668,
+      22.97222222222222,
+      23.27777777777778,
+      23.583333333333332,
+      23.88888888888889,
+      24.194444444444443,
+      24.5,
+      24.805555555555557,
+      25.11111111111111,
+      25.416666666666668,
+      25.72222222222222,
+      26.02777777777778,
+      26.333333333333332,
+      26.63888888888889,
+      26.944444444444443,
+      27.25,
+      27.647222222222226,
+      28.16361111111112,
+      28.834916666666683,
+      30.0,
+      31.514608333333314,
+      32.75,
+      34.356009166666695,
+      36.325,
+      38.8846880833333,
+      40.972500000000004,
+      43.68665549166671,
+      47.014250000000004,
+      53.132463428571434
+    ],
+    "y": [
+      -53.63397938580867,
+      -47.51576595723724,
+      -41.39755252866581,
+      -36.57001774835373,
+      -32.85652945580597,
+      -30.0,
+      -27.14347054419403,
+      -24.286941088388062,
+      -22.03972826337937,
+      -20.271860800777375,
+      -18.881091163587037,
+      -17.78698189089095,
+      -16.926253364333583,
+      -16.24912392679211,
+      -15.716430677947319,
+      -15.297364423207156,
+      -14.967687773009708,
+      -14.5,
+      -14.001241662626217,
+      -13.62363691286406,
+      -13.27183440408859,
+      -12.817244627718859,
+      -12.229835898033604,
+      -11.470802075350791,
+      -10.489998905664859,
+      -9.22263132741141,
+      -7.584972898022011,
+      -5.468834551603132,
+      -2.7344172758015635,
+      0.0,
+      2.7344172758015635,
+      5.468834551603132,
+      7.584972898022011,
+      9.22263132741141,
+      10.489998905664859,
+      11.470802075350791,
+      12.229835898033604,
+      12.817244627718859,
+      13.27183440408859,
+      13.62363691286406,
+      14.001241662626217,
+      14.5,
+      14.967687773009708,
+      15.297364423207156,
+      15.716430677947319,
+      16.24912392679211,
+      16.926253364333583,
+      17.78698189089095,
+      18.881091163587037,
+      20.271860800777375,
+      22.03972826337937,
+      24.286941088388062,
+      27.14347054419403,
+      30.0,
+      32.85652945580597,
+      36.57001774835373,
+      41.39755252866581,
+      47.51576595723724,
+      53.63397938580867
+    ],
+    "z": [
+      -24.656258882687762,
+      -18.83173760206751,
+      -14.351336616975006,
+      -10.904874320750004,
+      -8.253749477500003,
+      -6.2144226750000024,
+      -4.645709750000002,
+      -3.439007500000001,
+      -2.5107750000000006,
+      -1.7967500000000003,
+      -1.2475,
+      -0.6625,
+      -0.25,
+      0.0,
+      0.4000000059604645,
+      0.800000011920929,
+      1.2000000178813934,
+      1.600000023841858,
+      2.0000000298023224,
+      2.5200000375509264,
+      3.1960000476241115,
+      4.0748000607192525,
+      5.217240077742935,
+      6.702412099873722,
+      8.633135728643747,
+      11.143076446044779,
+      14.40599937866612,
+      18.647799191073865,
+      24.162138947203932
+    ]
+  },
+  "manual_mesh_lines": {},
+  "mesh_repairs": []
+}
+  dedupe: no zero-size cells found
+[OK] Mesh checks passed
+NF2FF auto-fit to geometry: [-51.80308785454545, -51.80308785454545, -22.053087854545456] -> [51.80308785454545, 51.80308785454545, 23.403087854545458]
+NF2FF box clamped into FDTD domain: [-51.8030891418457, -51.8030891418457, -22.05308723449707] -> [51.8030891418457, 51.8030891418457, 23.403087615966797] => [-51.73130605350547, -51.8030891418457, -22.05308723449707] -> [51.8030891418457, 51.8030891418457, 23.162138947203932]
+NF2FF box snapped to grid lines: [-52.73130605350547, -53.63397938580867, -24.656258882687762] -> [53.132463428571434, 53.63397938580867, 24.162138947203932]
+WARNING: NF2FF box is only 22.56 from the geometry on zmax (< lambda/4 = 27.25). The reactive near field can overestimate Prad/efficiency � use 'Fit NF2FF to Geometry' with a larger margin or antenna mode.
+WARNING: NF2FF center [0.0, 0.0, 0.6750000000000007] != box center [0.2005786875329818, 0.0, -0.2470599677419152] (off by 0.922); an off-centre reference distorts the far field -> using the box center
+CSX saved: C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\csx.xml
+FDTD timestep forced to CFL: 0.26005 ps (eps_max=4.4)
+Running openEMS into C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\simulation
+FDTD threads: auto (all cores)
+Solver options: {'verbose': 3, 'cleanup': True}
+ ---------------------------------------------------------------------- 
+ | openEMS 64bit -- version v0.0.36
+ | (C) 2010-2023 Thorsten Liebig <thorsten.liebig@gmx.de>  GPL license
+ ---------------------------------------------------------------------- 
+	Used external libraries:
+		CSXCAD -- Version: v0.6.3
+		hdf5   -- Version: 1.12.0
+		          compiled against: HDF5 library version: 1.12.0
+		tinyxml -- compiled against: 2.6.2
+		fparser
+		boost  -- compiled against: 1_72
+		vtk -- Version: 8.2.0
+		       compiled against: 8.2.0
+
+-----------------------------------------
+ Property #0 Type: "Metal" Name: "copper"
+ Primitive Count 	: 2
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #0 Type: "Box" Priority: 90
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-30,-30,-0.25) P2: (30,30,0)
+  Transform: None
+  Start: -30,-30,-0.25
+  Stop : 30,30,0
+ ---- 
+  Primitive #2 Type: "Box" Priority: 100
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-19,-14.5,1.6) P2: (19,14.5,1.6)
+  Transform: None
+  Start: -19,-14.5,1.6
+  Stop : 19,14.5,1.6
+-----------------------------------------
+ Property #1 Type: "Material" Name: "substrate"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #1 Type: "Box" Priority: 10
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-30,-30,0) P2: (30,30,1.6)
+  Transform: None
+  Start: -30,-30,0
+  Stop : 30,30,1.6
+ --- Material --- 
+  Isotropy	: 1
+  Epsilon_R	: 4.4, 1, 1
+  Kappa		: 0.000599718, 0, 0
+  Mue_R		: 1, 1, 1
+  Sigma		: 0, 0, 0
+  Density	: 0
+-----------------------------------------
+ Property #2 Type: "LumpedElement" Name: "port_resist_1"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #3 Type: "Box" Priority: 15
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-7,0,0) P2: (-7,0,1.6)
+  Transform: None
+  Start: -7,0,0
+  Stop : -7,0,1.6
+ --- Lumped Element Properties --- 
+  Direction: 2
+  Resistance: 50
+  Capacity: -nan(ind)
+  Inductance: -nan(ind)
+-----------------------------------------
+ Property #3 Type: "Excitation" Name: "port_excite_1"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #4 Type: "Box" Priority: 15
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-7,0,0) P2: (-7,0,1.6)
+  Transform: None
+  Start: -7,0,0
+  Stop : -7,0,1.6
+ --- Excitation Properties --- 
+  Type: 0
+  Active directions: 1,1,1
+  Excitation	: 0, 0, -1
+  Weighting	: 1, 1, 1
+  Propagation Dir: 0, 0, 0
+  Delay		: 0
+-----------------------------------------
+ Property #4 Type: "ProbeBox" Name: "port_ut_1"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #5 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-7,0,0) P2: (-7,0,1.6)
+  Transform: None
+  Start: -7,0,0
+  Stop : -7,0,1.6
+-----------------------------------------
+ Property #5 Type: "ProbeBox" Name: "port_it_1"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #6 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-7,0,0.8) P2: (-7,0,0.8)
+  Transform: None
+  Start: -7,0,0.8
+  Stop : -7,0,0.8
+-----------------------------------------
+ Property #6 Type: "DumpBox" Name: "Et_substrate"
+ Primitive Count 	: 1
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #7 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-30,-30,0.8) P2: (30,30,0.8)
+  Transform: None
+  Start: -30,-30,0.8
+  Stop : 30,30,0.8
+ --- Dump Properties --- 
+  DumpType: 10  DumpMode: 1 FileType: 1 MultiGridLevel: 0
+  Dump Frequencies: 2450000000
+-----------------------------------------
+ Property #7 Type: "DumpBox" Name: "nf2ff_E"
+ Primitive Count 	: 6
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #8 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (-52.7313,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : -52.7313,53.634,24.1621
+ ---- 
+  Primitive #10 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (53.1325,-53.634,-24.6563) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: 53.1325,-53.634,-24.6563
+  Stop : 53.1325,53.634,24.1621
+ ---- 
+  Primitive #12 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (53.1325,-53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : 53.1325,-53.634,24.1621
+ ---- 
+  Primitive #14 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,53.634,-24.6563) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,53.634,-24.6563
+  Stop : 53.1325,53.634,24.1621
+ ---- 
+  Primitive #16 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (53.1325,53.634,-24.6563)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : 53.1325,53.634,-24.6563
+ ---- 
+  Primitive #18 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,24.1621) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,24.1621
+  Stop : 53.1325,53.634,24.1621
+ --- Dump Properties --- 
+  DumpType: 0  DumpMode: 1 FileType: 1 MultiGridLevel: 0
+-----------------------------------------
+ Property #8 Type: "DumpBox" Name: "nf2ff_H"
+ Primitive Count 	: 6
+ Coordinate System 	: 0
+  -- Primitives: --
+  Primitive #9 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (-52.7313,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : -52.7313,53.634,24.1621
+ ---- 
+  Primitive #11 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (53.1325,-53.634,-24.6563) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: 53.1325,-53.634,-24.6563
+  Stop : 53.1325,53.634,24.1621
+ ---- 
+  Primitive #13 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (53.1325,-53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : 53.1325,-53.634,24.1621
+ ---- 
+  Primitive #15 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,53.634,-24.6563) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,53.634,-24.6563
+  Stop : 53.1325,53.634,24.1621
+ ---- 
+  Primitive #17 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,-24.6563) P2: (53.1325,53.634,-24.6563)
+  Transform: None
+  Start: -52.7313,-53.634,-24.6563
+  Stop : 53.1325,53.634,-24.6563
+ ---- 
+  Primitive #19 Type: "Box" Priority: 0
+  Primary Coord-System: 2 Mesh Coord-System: 0 Bound-Box Coord-System: 0
+  Bounding Box (Valid: 1): P1: (-52.7313,-53.634,24.1621) P2: (53.1325,53.634,24.1621)
+  Transform: None
+  Start: -52.7313,-53.634,24.1621
+  Stop : 53.1325,53.634,24.1621
+ --- Dump Properties --- 
+  DumpType: 1  DumpMode: 1 FileType: 1 MultiGridLevel: 0
+Create FDTD operator (compressed SSE + multi-threading)
+Multithreaded operator using 16 threads.
+Operator::InitDataStorage(): Storing epsR material data...
+Operator::InitDataStorage(): Storing muR material data...
+Operator::CalcTimestep_Var1: Smallest timestep (5.18282e-13s) found at position: 1 : 49;0;13
+Compressing the FDTD operator... this may take a while...
+Operator::CalcGaussianPulsExcitation: Requested excitation pusle would be 36721 timesteps or 9.54941e-09 s long. Cutting to max number of timesteps!
+------- Stat: FDTD Operator -------
+Dimensions		: 80x59x29 = 136880 Cells (0.13688 MCells)
+Size of Operator	: 6570240 Byte (6.26587 MiB) 
+Size of Field-Data	: 3285120 Byte (3.13293 MiB) 
+-----------------------------------
+Background materials (epsR/mueR/kappa/sigma): 1/1/0/0
+-----------------------------------
+Number of PEC edges	: 17287
+in x direction		: 7045
+in y direction		: 7008
+in z direction		: 3234
+-----------------------------------
+Timestep (s)		: 2.60053e-13	(5.18282e-13)
+Timestep method name	: Rennings_1
+Nyquist criteria (TS)	: 699
+Nyquist criteria (s)	: 1.81777e-10
+-----------------------------------
+SSE compression enabled	: yes
+Unique SSE operators	: 25054
+-----------------------------------
+-----------------------------------
+--- Excitation Extension ---
+Voltage excitations	: 4	 (0, 0, 4)
+Current excitations	: 0	 (0, 0, 0)
+Excitation Length (TS)	: 300
+Excitation Length (s)	: 7.8016e-11
+--- Mur ABC Extension ---
+ Active direction	: x at line: 0
+--- Mur ABC Extension ---
+ Active direction	: x at line: 79
+--- Mur ABC Extension ---
+ Active direction	: y at line: 0
+--- Mur ABC Extension ---
+ Active direction	: y at line: 58
+--- Mur ABC Extension ---
+ Active direction	: z at line: 28
+-----------------------------------
+Creation time for operator: 0.282233 s
+FDTD simulation size: 80x59x29 --> 136880 FDTD cells 
+FDTD timestep is: 2.60053e-13 s; Nyquist rate: 699 timesteps @2.75062e+09 Hz
+Excitation signal length is: 300 timesteps (7.8016e-11s)
+Max. number of timesteps: 300 ( --> 1 * Excitation signal length)
+openEMS::SetupFDTD: Warning, max. number of timesteps is smaller than three times the excitation. 
+	You may want to choose a higher number of max. timesteps... 
+Create FDTD engine (compressed SSE + multi-threading)
+---  Engine::SortExtensionByPriority() ---
+ #0: Mur ABC Extension (0)
+ #1: Mur ABC Extension (0)
+ #2: Mur ABC Extension (0)
+ #3: Mur ABC Extension (0)
+ #4: Mur ABC Extension (0)
+ #5: Excitation Extension (-1000)
+Multithreaded engine using 1 threads. Utilization: (80)
+Setting up processing...
+Operator::CleanupMaterialStorage(): Delete epsR material data...
+Operator::CleanupMaterialStorage(): Delete mueR material data...
+Running FDTD engine... this may take a while... grab a cup of coffee?!?
+RunFDTD: Warning: Max. number of timesteps was reached before the end-criteria of -20dB was reached... 
+	You may want to choose a higher number of max. timesteps... 
+Time for 300 iterations with 136880 cells : 1.53544 sec
+Speed: 26.7441 MCells/s 
+Simulation finished (FDTD.Run complete)
+Post-processing started - the solver has exited; the next steps only read its output files (no more FDTD computation).
+[1/3] S-parameters: 1 port(s) x 201 frequencies ...
+Port in1: |uf_inc|max=3.252e-16 |uf_ref|max=1.417e-16
+S-param reference impedance: 50 ohm
+S-param keys: ['freq', 'S11', 'S_in1']
+      CalcPort done - writing JSON / Touchstone / plot to C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\sparams ...
+Wrote JSON: C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\sparams\sparams.json
+Wrote Touchstone: C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\sparams\sparams.s1p
+S-param outputs: {'json': 'C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\staging\\run-20261211-225144-af5e75\\sparams\\sparams.json', 'touchstone': 'C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\staging\\run-20261211-225144-af5e75\\sparams\\sparams.s1p', 'png': 'C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\staging\\run-20261211-225144-af5e75\\sparams\\sparams.png'}
+Wrote Touchstone: C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\sparams\sparams.s1p
+[2/3] Field slices: 1 enabled dump(s) -> C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\fields ...
+      wrote 1 slice image(s)
+[3/3] NF2FF: transforming the near-field box -> C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\nf2ff ...
+NF2FF accepted power P_acc from CalcPort: [8.565865067678816e-34]
+Wrote JSON + NPZ: C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\staging\run-20261211-225144-af5e75\nf2ff\nf2ff.json (nf2ff_data.npz)
+NF2FF summary: {'Prad': 5.319148820090632e-69, 'Dmax': 1.7350232254173932, 'efficiency': 6.209704189902701e-36, 'frequencies': [2150000000.0], 'out_file': 'C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\staging\\run-20261211-225144-af5e75\\nf2ff\\nf2ff_result.h5'}
+DONE
+[exit code 0]

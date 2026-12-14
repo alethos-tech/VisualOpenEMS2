@@ -79,6 +79,9 @@ def test_build_spec_leaves_docs_and_ffmpeg_binary_out(tmp_path, monkeypatch) -> 
     monkeypatch.setattr(build_exe, "SPEC", tmp_path / "VisualopenEMS.spec")
     spec = build_exe._write_spec().read_text(encoding="utf-8")
 
-    assert "docs" not in spec
+    assert str(build_exe.ROOT / "docs") not in spec
+    assert "app_base" in spec
+    assert "app.ai" in build_exe.EXCLUDES
+    assert "pymupdf" in build_exe.EXCLUDES
     assert "imageio_ffmpeg/binaries/" in spec
     assert "collect_data_files(\"imageio_ffmpeg\")" not in spec

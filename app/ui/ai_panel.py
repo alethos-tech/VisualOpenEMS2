@@ -9,6 +9,7 @@ from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -16,8 +17,11 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
+    QStyle,
     QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
     QApplication,
@@ -25,6 +29,20 @@ from PySide6.QtWidgets import (
 
 from app.ai.knowledge import bundle_label
 from app.ai.types import Diagnosis, FixProposal, KnowledgeBundle
+
+
+class CompactSplitter(QSplitter):
+    """Splitter that prefers its minimum height.
+
+    Inside a scrollable panel or dialog the splitter should use the height the
+    window offers and only make the container scroll when that height is below
+    its minimum.  The default splitter hint is the sum of both sections' full
+    preferred heights, which would keep a scrollbar visible even on a tall
+    window.
+    """
+
+    def sizeHint(self):  # noqa: N802 - Qt API
+        return self.minimumSizeHint()
 
 
 class AiAssistantPanel(QWidget):
@@ -39,6 +57,7 @@ class AiAssistantPanel(QWidget):
     help_requested = Signal()
     explain_requested = Signal()
     clear_requested = Signal()
+    create_project_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -49,31 +68,61 @@ class AiAssistantPanel(QWidget):
         self._assistant_open = False
         self._last_answer = ""
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
         head = QHBoxLayout()
         title = QLabel("AI Assistant")
         title.setStyleSheet("font-weight: bold; font-size: 11pt;")
         head.addWidget(title)
         head.addStretch(1)
-        self.btn_settings = QPushButton("Settings")
-        self.btn_settings.setToolTip(
-            "Choose Claude or offline-only mode, model and timeout"
+        self.btn_settings = QToolButton()
+        self.btn_settings.setAutoRaise(True)
+        self.btn_settings.setIcon(
+            self.style().standardIcon(
+                QStyle.StandardPixmap.SP_FileDialogDetailedView
+            )
         )
+        self.btn_settings.setToolTip(
+            "AI settings: OpenCode CLI or offline-only mode, model and timeout"
+        )
+        self.btn_settings.setAccessibleName("AI settings")
         self.btn_settings.clicked.connect(self.settings_requested)
         head.addWidget(self.btn_settings)
-        self.btn_help = QPushButton("Help")
+        self.btn_help = QToolButton()
+        self.btn_help.setAutoRaise(True)
+        self.btn_help.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogHelpButton)
+        )
+        self.btn_help.setToolTip("Help for the AI Assistant")
+        self.btn_help.setAccessibleName("AI Assistant help")
         self.btn_help.clicked.connect(self.help_requested)
         head.addWidget(self.btn_help)
-        root.addLayout(head)
+        outer.addLayout(head)
+
+        # The dock is deliberately narrow; keep the header visible and let the
+        # rest of the panel scroll when the window is too short for all rows.
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        body = QWidget()
+        body.setMinimumWidth(240)
+        root = QVBoxLayout(body)
+        root.setContentsMargins(0, 4, 4, 0)
+        outer.addWidget(self.scroll, 1)
 
         self.lbl_context = QLabel("")
         self.lbl_context.setWordWrap(True)
-        self.lbl_context.setStyleSheet("color: #455a64;")
+        self.lbl_context.setStyleSheet("color: #455a64; font-size: 10pt;")
         root.addWidget(self.lbl_context)
 
         self.lbl_knowledge = QLabel("Local knowledge: not retrieved yet")
         self.lbl_knowledge.setWordWrap(True)
-        self.lbl_knowledge.setStyleSheet("color: #37474f;")
+        self.lbl_knowledge.setStyleSheet("color: #37474f; font-size: 10pt;")
         self.lbl_knowledge.setToolTip(
             "Read-only excerpts from local OpenEMS/CSXCAD sources and "
             "VisualopenEMS documentation. They are retrieved only when you send "
@@ -97,16 +146,32 @@ class AiAssistantPanel(QWidget):
         preview_row.addWidget(self.btn_sources)
         root.addLayout(preview_row)
 
-        split = QSplitter(Qt.Orientation.Vertical)
+        self.btn_create_project = QPushButton(
+            "New project from\nprompt / datasheet\u2026"
+        )
+        self.btn_create_project.setToolTip(
+            "Describe a simulation or attach a datasheet/image; OpenCode "
+            "proposes a complete project, preflighted and shown for review "
+            "before it replaces the current one."
+        )
+        self.btn_create_project.clicked.connect(self.create_project_requested)
+        root.addWidget(self.btn_create_project)
+
+        split = CompactSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
         root.addWidget(split, 1)
 
-        diag = QGroupBox("Run diagnosis and safe fixes")
+        diag = QGroupBox("Diagnosis + fixes")
+        diag.setMinimumHeight(220)
         dv = QVBoxLayout(diag)
         self.diag_view = QTextBrowser()
         self.diag_view.setOpenExternalLinks(False)
         self.diag_view.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        text_font = QFont(self.font())
+        text_font.setPointSizeF(10.0)
+        self.diag_view.setFont(text_font)
         self.diag_view.setHtml(
             "<p>Open <b>AI → Explain last run</b> after a simulation, or use "
             "<b>Explain last run</b> below. The deterministic diagnosis works "
@@ -114,6 +179,14 @@ class AiAssistantPanel(QWidget):
         )
         dv.addWidget(self.diag_view, 1)
 
+        self.lbl_no_fixes = QLabel("No validated fixes for this run.")
+        self.lbl_no_fixes.setWordWrap(True)
+        self.lbl_no_fixes.setStyleSheet("color: #607d8b; font-size: 10pt;")
+        dv.addWidget(self.lbl_no_fixes)
+
+        self.fix_section = QWidget()
+        fix_layout = QVBoxLayout(self.fix_section)
+        fix_layout.setContentsMargins(0, 0, 0, 0)
         self.fix_list = QListWidget()
         self.fix_list.setToolTip(
             "Validated parameter changes proposed by the deterministic rules. "
@@ -121,8 +194,8 @@ class AiAssistantPanel(QWidget):
         )
         self.fix_list.setMaximumHeight(98)
         self.fix_list.currentRowChanged.connect(self._on_fix_selected)
-        dv.addWidget(QLabel("Suggested fixes"))
-        dv.addWidget(self.fix_list)
+        fix_layout.addWidget(QLabel("Suggested fixes"))
+        fix_layout.addWidget(self.fix_list)
 
         self.fix_diff = QPlainTextEdit()
         self.fix_diff.setReadOnly(True)
@@ -131,7 +204,7 @@ class AiAssistantPanel(QWidget):
         self.fix_diff.setPlaceholderText(
             "Select a fix to see the exact project-field diff."
         )
-        dv.addWidget(self.fix_diff)
+        fix_layout.addWidget(self.fix_diff)
 
         fix_row = QHBoxLayout()
         self.btn_apply = QPushButton("Apply fix")
@@ -150,22 +223,26 @@ class AiAssistantPanel(QWidget):
         self.btn_undo.clicked.connect(self.undo_requested)
         fix_row.addWidget(self.btn_undo)
         fix_row.addStretch(1)
-        dv.addLayout(fix_row)
+        fix_layout.addLayout(fix_row)
+        dv.addWidget(self.fix_section)
         split.addWidget(diag)
 
-        chat = QGroupBox("Conversation")
+        chat = QGroupBox("Chat")
+        chat.setMinimumHeight(230)
         cv = QVBoxLayout(chat)
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
         self.chat_view.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        self.chat_view.setFont(text_font)
         cv.addWidget(self.chat_view, 1)
         self.input = QPlainTextEdit()
         self.input.setPlaceholderText(
             "Ask about the current project or the last failed run…  "
             "Ctrl+Enter sends."
         )
+        self.input.setFont(text_font)
         self.input.setFixedHeight(76)
         self.input.installEventFilter(self)
         cv.addWidget(self.input)
@@ -201,20 +278,28 @@ class AiAssistantPanel(QWidget):
         self.lbl_backend = QLabel("")
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color: #5d4037;")
+        self.lbl_status.setStyleSheet("color: #5d4037; font-size: 10pt;")
         status_row = QHBoxLayout()
         status_row.addWidget(self.lbl_backend)
         status_row.addWidget(self.lbl_status, 1)
         root.addLayout(status_row)
 
+        # Set the widget only after its layout is complete: a scroll area that
+        # receives an empty widget first keeps the later size hint and would
+        # scroll even when everything fits.
+        self.scroll.setWidget(body)
         self._welcome()
         self.set_busy(False)
+        self.fix_section.setVisible(False)
+        self.lbl_no_fixes.setVisible(True)
 
     # -- public API -------------------------------------------------------
     def set_backend_status(self, text: str, available: bool) -> None:
         self.lbl_backend.setText(text)
         color = "#2e7d32" if available else "#b26a00"
-        self.lbl_backend.setStyleSheet(f"color: {color}; font-weight: bold;")
+        self.lbl_backend.setStyleSheet(
+            f"color: {color}; font-weight: bold; font-size: 10pt;"
+        )
 
     def set_context(self, text: str) -> None:
         self.lbl_context.setText(text)
@@ -257,6 +342,7 @@ class AiAssistantPanel(QWidget):
         self.btn_send.setEnabled(not self._busy)
         self.btn_stop.setEnabled(self._busy)
         self.btn_explain.setEnabled(not self._busy)
+        self.btn_create_project.setEnabled(not self._busy)
         self.btn_apply.setEnabled(
             not self._busy and self.fix_list.currentRow() >= 0
         )
@@ -270,6 +356,8 @@ class AiAssistantPanel(QWidget):
         self.fix_list.blockSignals(False)
         self.fix_diff.clear()
         self.btn_apply.setEnabled(False)
+        self.fix_section.setVisible(False)
+        self.lbl_no_fixes.setVisible(True)
         self.diag_view.setHtml(
             "<p>Open <b>AI → Explain last run</b> after a simulation, or use "
             "<b>Explain last run</b> below. The deterministic diagnosis works "
@@ -291,6 +379,8 @@ class AiAssistantPanel(QWidget):
             self.fix_list.setCurrentRow(0)
         else:
             self.fix_diff.clear()
+        self.fix_section.setVisible(bool(self._fixes))
+        self.lbl_no_fixes.setVisible(not self._fixes)
         self.btn_apply.setEnabled(bool(self._fixes) and not self._busy)
 
         severity_colors = {
@@ -378,7 +468,7 @@ class AiAssistantPanel(QWidget):
             "files or starts simulations by itself.</p>"
             "<p>Click <b>Explain last run</b> after a failed simulation, or ask a "
             "question below. <b>Sources…</b> shows which local files and line "
-            "ranges were used. <b>Settings</b> selects Claude or "
+            "ranges were used. <b>Settings</b> selects OpenCode CLI or "
             "offline-only mode and controls the knowledge index.</p>"
         )
 

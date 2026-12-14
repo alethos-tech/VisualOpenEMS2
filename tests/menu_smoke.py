@@ -162,9 +162,19 @@ def test_menu_structure_and_shortcuts() -> None:
     )
     assert _find(_menu("AI"), "Explain last run\u2026") is not None
     assert _find(_menu("AI"), "Generate project\u2026") is not None
+    assert _find(_menu("AI"), "Generate from prompt / datasheet\u2026") is not None
     assert _find(_menu("AI"), "Edit project with AI\u2026") is not None
+    settings_menu = _menu("Settings")
+    assert _find(settings_menu, "General Settings\u2026") is not None
+    viewer_menu = _submenu(settings_menu, "Viewer settings")
+    assert "Viewer settings\u2026" not in _labels(viewer_menu)
+    assert _find(viewer_menu, "Field Viewer\u2026") is not None
+    assert _find(viewer_menu, "3D Design\u2026") is not None
+    assert _find(viewer_menu, "3D Antenna Pattern\u2026") is not None
+    assert _find(viewer_menu, "Mesh-Viewer\u2026") is not None
     assert _find(_menu("AI"), "AI settings\u2026") is not None
     assert _find(_menu("AI"), "Undo AI change") is not None
+    assert "prompt / datasheet" in w._ai_panel.btn_create_project.text()
     assert _find(_menu("Help"), "AI assistant (error analysis)\u2026") is not None
     assert _find(_menu("Help"), "AI project generation and edits\u2026") is not None
     assert _find(_menu("Help"), "AI implementation details\u2026") is not None

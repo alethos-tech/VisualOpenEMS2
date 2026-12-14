@@ -296,6 +296,43 @@ def preflight(project: Project, primitives: list[dict] | None = None) -> Preflig
                 "port_type",
                 f"port '{name}' has unknown type '{resolved_port.type}'",
             )
+        port_kind = str(resolved_port.type)
+        if port_kind == "rect_waveguide":
+            try:
+                wg_a = float(getattr(resolved_port, "wg_a", 0.0) or 0.0)
+                wg_b = float(getattr(resolved_port, "wg_b", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                wg_a = wg_b = 0.0
+            if wg_a <= 0.0 or wg_b <= 0.0:
+                report.add(
+                    "error",
+                    "port_waveguide",
+                    f"port '{name}' needs positive wg_a and wg_b dimensions",
+                )
+        elif port_kind == "circ_waveguide":
+            try:
+                radius = float(getattr(resolved_port, "wg_radius", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                radius = 0.0
+            if radius <= 0.0:
+                report.add(
+                    "error",
+                    "port_waveguide",
+                    f"port '{name}' needs a positive wg_radius",
+                )
+        elif port_kind == "coaxial":
+            try:
+                r_i = float(getattr(resolved_port, "coax_r_i", 0.0) or 0.0)
+                r_o = float(getattr(resolved_port, "coax_r_o", 0.0) or 0.0)
+                r_os = float(getattr(resolved_port, "coax_r_os", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                r_i = r_o = r_os = 0.0
+            if not (0.0 < r_i < r_o <= r_os):
+                report.add(
+                    "error",
+                    "port_coax",
+                    f"port '{name}' needs 0 < coax_r_i < coax_r_o <= coax_r_os",
+                )
         start = _finite_vec(getattr(resolved_port, "start", None))
         stop = _finite_vec(getattr(resolved_port, "stop", None))
         if start is None or stop is None:

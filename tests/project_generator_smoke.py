@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app.ai.preflight import preflight  # noqa: E402
@@ -41,6 +42,28 @@ def main() -> int:
     ):
         dialog = ProjectGeneratorDialog(settings, win)
         dialog.show()
+        app.processEvents()
+        if dialog.width() > 720:
+            print("FAIL: generator dialog did not start compact")
+            return 15
+        if not dialog.scroll.widgetResizable():
+            print("FAIL: generator dialog scroll area is not resizable")
+            return 16
+        if (
+            dialog.scroll.verticalScrollBarPolicy()
+            != Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        ):
+            print("FAIL: generator dialog has no as-needed scrollbar")
+            return 17
+        if dialog.scroll.widget().isAncestorOf(dialog.btn_create):
+            print("FAIL: Create project button is inside the scroll area")
+            return 18
+        dialog.resize(700, 420)
+        app.processEvents()
+        if not dialog.scroll.verticalScrollBar().isVisible():
+            print("FAIL: short generator dialog has no vertical scrollbar")
+            return 19
+        dialog.resize(700, 600)
         app.processEvents()
         if dialog.cmb_template.count() < 5:
             print("FAIL: template catalog is too small")

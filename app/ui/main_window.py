@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.freecad_io.importer import load_geometry_file, overall_bounds
+from app.addons import activate_ai_addon, find_ai_addon, install_ai_addon_zip
 from app.log_filter import CATEGORIES as LOG_CATEGORIES, classify_message
 from app.models.project import GeomAssignment, PortDef, Project
 from app.models.port_width import (
@@ -154,9 +155,16 @@ class MainWindow(QMainWindow):
         # user deleted the mesh -> suppress the automatic rebuild until the next
         # explicit Build Mesh
         self._mesh_deleted = False
+        #: a preset must build a fresh mesh instead of trusting a leftover
+        #: csx.xml in its work folder; a project load may restore its recorded
+        #: mesh. Read by the Mesh Viewer tab-entry handler.
+        self._mesh_prefer_recorded = True
         # background mesh build (worker thread) state
         self._mesh_building = False
         self._mesh_thread = None
+        #: bumped when the project is replaced; a queued result from an older
+        #: build is discarded instead of overwriting the new project's viewer
+        self._mesh_build_generation = 0
         #: MeshTiming report of the last mesh build (Mesh menu -> Mesh Timing)
         self._last_mesh_timing = None
         #: Phase-0 coordinate probe of the last mesh build (read-only)
@@ -176,6 +184,12 @@ class MainWindow(QMainWindow):
         self._ai_undo: tuple[Project, list[dict]] | None = None
         self._ai_panel = None
         self._ai_dock = None
+        self._ai_addon_available = False
+        self._ai_addon_info = None
+        self._ai_addon_error = ""
+        #: loopback bridge for MCP clients; created only when Settings -> MCP
+        #: enables it (off by default for security)
+        self._mcp_bridge = None
         #: Transactional run workflow: the current run is written here until
         #: the user explicitly commits or discards it.  Committed runs live in
         #: <project>/runs/<id>/ and are never modified in place.
@@ -234,7 +248,8 @@ class MainWindow(QMainWindow):
             name = "no project"
         path = getattr(self, "_current_file_path", None)
         suffix = f"  —  {Path(path).name}" if path else ""
-        self.setWindowTitle(f"VisualopenEMS — {name}{suffix}")
+        mcp = "  [MCP ACTIVE]" if self._mcp_bridge_active() else ""
+        self.setWindowTitle(f"VisualopenEMS — {name}{suffix}{mcp}")
         self._update_viewer_project_names(name)
 
     def _update_viewer_project_names(self, name: str | None = None) -> None:
@@ -332,11 +347,23 @@ class MainWindow(QMainWindow):
                 data = base64.b64decode(geo)
                 if self.restoreGeometry(QtCore.QByteArray(data)):
                     self._clamp_to_screen(avail)
+                    self._reset_ai_dock_width()
                     return
             except Exception as e:  # noqa: BLE001
                 print("restore geometry failed:", e)
 
         self._fit_default(avail)
+        self._reset_ai_dock_width()
+
+    def _reset_ai_dock_width(self) -> None:
+        """Keep the AI dock compact even if old geometry restored it wider."""
+        dock = getattr(self, "_ai_dock", None)
+        if dock is None:
+            return
+        try:
+            self.resizeDocks([dock], [420], Qt.Orientation.Horizontal)
+        except Exception:  # noqa: BLE001 - layout hint only
+            pass
 
     def _fit_default(self, avail) -> None:
         """~92% of available space, clamped to screen, centered."""
@@ -522,6 +549,8 @@ class MainWindow(QMainWindow):
         if not headless and not self._confirm_close_with_unsaved_changes():
             event.ignore()
             return
+        # Close the MCP endpoint before the Qt objects are torn down.
+        self._stop_mcp_bridge()
         # Stop a running AI request before the Qt objects are torn down.
         ai_worker = getattr(self, "_ai_worker", None)
         if ai_worker is not None:
@@ -935,8 +964,14 @@ class MainWindow(QMainWindow):
         self.design_viewer.set_mesh_color(
             str(getattr(self.settings, "design_mesh_color", "#ffffff"))
         )
+        self.design_viewer.set_mesh_opacity(
+            float(getattr(self.settings, "design_mesh_opacity", 0.25) or 0.25)
+        )
         self.design_viewer.set_mouse_options(
             getattr(self.settings, "field_viewer_mouse", None)
+        )
+        self.design_viewer.set_colors(
+            getattr(self.settings, "design_viewer_colors", None)
         )
         tabs.addTab(self.design_viewer, "3D Design")
         self.design_tab_index = tabs.indexOf(self.design_viewer)
@@ -1176,6 +1211,9 @@ class MainWindow(QMainWindow):
             work_dir=self.settings.work_path(),
             quality=str(getattr(self.settings, "antenna_3d_quality", "balanced")),
         )
+        self.antenna_viewer.set_colors(
+            getattr(self.settings, "antenna_vtk_colors", None)
+        )
         tabs.addTab(self.antenna_viewer, "Antenna")
         self.antenna_tab_index = tabs.indexOf(self.antenna_viewer)
 
@@ -1192,6 +1230,9 @@ class MainWindow(QMainWindow):
         )
         self.vtk_viewer.set_mouse_options(
             getattr(self.settings, "field_viewer_mouse", None)
+        )
+        self.vtk_viewer.set_colors(
+            getattr(self.settings, "field_viewer_colors", None)
         )
         self.vtk_viewer.on_axes_changed = self._on_field_axes_changed
         # standard view (applied on every load; picked in the viewer or Settings)
@@ -1317,6 +1358,15 @@ class MainWindow(QMainWindow):
             "engine's current seconds/timestep and the remaining timesteps."
         )
         self.status.addPermanentWidget(self.lbl_eta)
+        # Security-relevant MCP state: a red badge is visible whenever an
+        # MCP client can control this window (Settings -> MCP, off by default).
+        self.lbl_mcp = QLabel("")
+        self.lbl_mcp.setVisible(False)
+        self.lbl_mcp.setStyleSheet(
+            "QLabel { background: #b71c1c; color: white; font-weight: bold; "
+            "padding: 2px 8px; border-radius: 3px; }"
+        )
+        self.status.addPermanentWidget(self.lbl_mcp)
         # Right-click on the bottom edge (status bar and its widgets) opens the
         # log-area options (show/hide the log panel, pick a log tab, …).
         for w in (
@@ -1327,6 +1377,7 @@ class MainWindow(QMainWindow):
             self.progress_energy,
             self.lbl_runtime,
             self.lbl_eta,
+            self.lbl_mcp,
         ):
             w.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             w.customContextMenuRequested.connect(self._show_status_context_menu)
@@ -1429,8 +1480,31 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------------- menu
     # ----------------------------------------------------------------- AI
     def _build_ai_dock(self) -> None:
-        """Create the right-side AI assistant (hidden until requested)."""
-        from app.ui.ai_panel import AiAssistantPanel
+        """Create the optional right-side AI assistant (hidden until requested)."""
+        status = find_ai_addon()
+        self._ai_addon_info = status.info
+        self._ai_addon_error = status.error
+        if status.info is None:
+            self._ai_addon_available = False
+            self._ai_panel = None
+            self._ai_dock = None
+            return
+        active, error = activate_ai_addon(status.info)
+        if not active:
+            self._ai_addon_available = False
+            self._ai_addon_error = error
+            self._ai_panel = None
+            self._ai_dock = None
+            return
+        try:
+            from app.ui.ai_panel import AiAssistantPanel
+        except Exception as exc:  # noqa: BLE001 - optional add-on must not break base
+            self._ai_addon_available = False
+            self._ai_addon_error = f"could not load AI add-on: {exc}"
+            self._ai_panel = None
+            self._ai_dock = None
+            return
+        self._ai_addon_available = True
 
         self._ai_panel = AiAssistantPanel(self)
         dock = QDockWidget("AI Assistant", self)
@@ -1441,9 +1515,9 @@ class MainWindow(QMainWindow):
             | Qt.DockWidgetArea.RightDockWidgetArea
         )
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        dock.setMinimumWidth(360)
+        dock.setMinimumWidth(400)
         try:
-            self.resizeDocks([dock], [430], Qt.Orientation.Horizontal)
+            self.resizeDocks([dock], [420], Qt.Orientation.Horizontal)
         except Exception:  # noqa: BLE001 - layout hint only
             pass
         dock.hide()
@@ -1456,6 +1530,7 @@ class MainWindow(QMainWindow):
         panel.undo_requested.connect(self._on_ai_undo)
         panel.settings_requested.connect(self._on_ai_settings)
         panel.preview_requested.connect(self._on_ai_preview)
+        panel.create_project_requested.connect(self._on_ai_create_from_source)
         panel.help_requested.connect(self._on_ai_help)
         panel.explain_requested.connect(self._on_ai_explain_last_run)
         panel.clear_requested.connect(self._on_ai_clear)
@@ -1466,46 +1541,35 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "_ai_panel", None)
         if panel is None:
             return
-        from app.ai.backend import make_backend, resolve_model
-
-        backend = make_backend(self.settings)
-        if backend is None:
+        provider = str(getattr(self.settings, "ai_provider", "offline") or "offline")
+        if provider == "offline":
             panel.set_backend_status("Offline", True)
             panel.set_status(
                 "Offline mode: diagnosis and safe fixes are available; no data is "
-                "sent. Choose Claude in AI settings to ask a language model."
+                "sent. Choose OpenCode in AI settings to ask a language model."
             )
             return
-        from app.ai.credentials import credential_source
+        from app.ai.backend import OpenCodeBackend
 
+        backend = OpenCodeBackend(
+            str(getattr(self.settings, "ai_opencode_cmd", "opencode") or "opencode")
+        )
         available = backend.is_available()
-        model = resolve_model(str(getattr(self.settings, "ai_model", "") or ""))
-        signed_in = bool(
-            credential_source(
-                key_file=str(getattr(self.settings, "ai_api_key_file", "") or "")
-            )
-        )
+        model = str(getattr(self.settings, "ai_model", "") or "").strip()
         panel.set_backend_status(
-            "Claude"
-            + ("" if available else " · SDK missing")
-            + ("" if signed_in or not available else " · no key"),
-            available and signed_in,
+            "OpenCode" + ("" if available else " · missing"), available
         )
-        if available and not signed_in:
+        if available:
             panel.set_status(
-                "Claude is selected but no credentials were found. Open AI "
-                "settings, paste your API key and click Save key (or run "
-                "'ant auth login')."
-            )
-        elif available:
-            panel.set_status(
-                f"Claude · model {model}. Click Explain last run or send a "
-                "question; the prompt is shown first in 'What the AI sees…'."
+                "OpenCode CLI found"
+                + (f" · model {model}" if model else " · default model")
+                + ". Click Explain last run or send a question; the prompt is "
+                "shown first in 'What the AI sees…'."
             )
         else:
             panel.set_status(
-                "The Anthropic Python SDK is not installed. Run 'pip install "
-                "anthropic', or stay offline."
+                f"OpenCode command not found: {getattr(self.settings, 'ai_opencode_cmd', 'opencode')}. "
+                "Open AI settings to set the executable path, or stay offline."
             )
 
     def _refresh_ai_context(self) -> None:
@@ -2149,7 +2213,7 @@ class MainWindow(QMainWindow):
         vmenu.aboutToShow.connect(self._sync_view_menu)
 
         tmenu = bar.addMenu("&Settings")
-        add_action(tmenu, "Settings\u2026", btn=self.btn_settings)
+        add_action(tmenu, "General Settings\u2026", btn=self.btn_settings)
         add_action(
             tmenu,
             "Simulation engine\u2026",
@@ -2158,92 +2222,163 @@ class MainWindow(QMainWindow):
             "installation and switch both paths together; 0.0.36 remains the "
             "fallback",
         )
-        add_action(
+        viewer_menu = tmenu.addMenu("Viewer settings")
+        for label, key, tip in (
+            (
+                "Field Viewer\u2026",
+                "field",
+                "Background, geometry, axes and opacity of the Field Viewer.",
+            ),
+            (
+                "3D Design\u2026",
+                "design",
+                "Background, axes, overlays and opacity of the 3D Design view.",
+            ),
+            (
+                "3D Antenna Pattern\u2026",
+                "antenna",
+                "Background, surface, grid and transparency of the VTK antenna pattern.",
+            ),
+            (
+                "Mesh-Viewer\u2026",
+                "mesh",
+                "Mesh Viewer overlay colours, critical threshold and the 3D "
+                "Design mesh-plane colour/opacity.",
+            ),
+        ):
+            if key == "field":
+                slot = lambda _checked=False: self._on_viewer_settings()
+            else:
+                slot = lambda _checked=False, k=key: self._on_viewer_colors(k)
+            add_action(
+                viewer_menu,
+                label,
+                slot=slot,
+                tip=tip,
+            )
+        tmenu.addSeparator()
+        self.act_mcp_status = add_action(
             tmenu,
-            "Viewer settings\u2026",
-            slot=self._on_viewer_settings,
-            tip="Field Viewer colour scale (colour map, reverse, colour steps) "
-            "with live preview",
+            "MCP: off",
+            slot=self._on_settings,
+            tip="MCP is off by default. Open Settings -> MCP (AI control) to "
+            "enable or disable the server and the GUI live bridge.",
         )
 
         amenu = bar.addMenu("&AI")
-        self.act_ai_show = self._ai_dock.toggleViewAction()
-        self.act_ai_show.setText("AI Assistant")
-        self.act_ai_show.setShortcut(QKeySequence("Ctrl+Shift+A"))
-        self.act_ai_show.setToolTip(
-            "Open the error assistant: deterministic diagnosis, safe fixes and "
-            "optional Claude explanation"
-        )
-        amenu.addAction(self.act_ai_show)
-        add_action(
-            amenu,
-            "Explain last run\u2026",
-            slot=self._on_ai_explain_last_run,
-            tip="Diagnose the last run, offer validated fixes and ask Claude to "
-            "explain the evidence",
-        )
-        add_action(
-            amenu,
-            "Generate project\u2026",
-            slot=self._on_ai_generate_project,
-            tip="Choose a template, optionally let Claude fill its parameters, "
-            "then review the preflight before creating a new project",
-        )
-        add_action(
-            amenu,
-            "Edit project with AI\u2026",
-            slot=self._on_ai_edit_project,
-            tip="Ask Claude for a structured project patch, inspect the diff "
-            "and preflight, then apply or reject it",
-        )
-        self.act_ai_undo = add_action(
-            amenu,
-            "Undo AI change",
-            slot=self._on_ai_undo,
-            tip="Restore the project snapshot from before the last applied AI fix",
-        )
-        self.act_ai_undo.setEnabled(False)
-        amenu.addSeparator()
-        add_action(
-            amenu,
-            "Local knowledge sources\u2026",
-            slot=self._on_ai_sources,
-            tip="Inspect the local OpenEMS/CSXCAD documentation excerpts and "
-            "line ranges used for the last answer; read-only, no network",
-        )
-        add_action(
-            amenu,
-            "AI settings\u2026",
-            slot=self._on_ai_settings,
-            tip="Claude vs offline mode, model, timeout and context limits",
-        )
-        add_action(
-            amenu,
-            "AI help\u2026",
-            slot=self._on_ai_help,
-            tip="How the assistant works, what is sent, and how to read fixes",
-        )
+        if self._ai_addon_available:
+            self.act_ai_show = self._ai_dock.toggleViewAction()
+            self.act_ai_show.setText("AI Assistant")
+            self.act_ai_show.setShortcut(QKeySequence("Ctrl+Shift+A"))
+            self.act_ai_show.setToolTip(
+                "Open the error assistant: deterministic diagnosis, safe fixes and "
+                "optional OpenCode explanation"
+            )
+            amenu.addAction(self.act_ai_show)
+            add_action(
+                amenu,
+                "Explain last run\u2026",
+                slot=self._on_ai_explain_last_run,
+                tip="Diagnose the last run, offer validated fixes and ask OpenCode to "
+                "explain the evidence",
+            )
+            add_action(
+                amenu,
+                "Generate project\u2026",
+                slot=self._on_ai_generate_project,
+                tip="Choose a template, optionally let OpenCode fill its parameters, "
+                "then review the preflight before creating a new project",
+            )
+            add_action(
+                amenu,
+                "Generate from prompt / datasheet\u2026",
+                slot=self._on_ai_create_from_source,
+                tip="Describe the simulation or attach a datasheet/image; OpenCode "
+                "proposes a complete structured project, which is preflighted and "
+                "shown for review before it replaces the current project",
+            )
+            add_action(
+                amenu,
+                "Edit project with AI\u2026",
+                slot=self._on_ai_edit_project,
+                tip="Ask OpenCode for a structured project patch, inspect the diff "
+                "and preflight, then apply or reject it",
+            )
+            self.act_ai_undo = add_action(
+                amenu,
+                "Undo AI change",
+                slot=self._on_ai_undo,
+                tip="Restore the project snapshot from before the last applied AI fix",
+            )
+            self.act_ai_undo.setEnabled(False)
+            amenu.addSeparator()
+            add_action(
+                amenu,
+                "Local knowledge sources\u2026",
+                slot=self._on_ai_sources,
+                tip="Inspect the local OpenEMS/CSXCAD documentation excerpts and "
+                "line ranges used for the last answer; read-only, no network",
+            )
+            add_action(
+                amenu,
+                "AI settings\u2026",
+                slot=self._on_ai_settings,
+                tip="OpenCode CLI vs offline mode, model, timeout and context limits",
+            )
+            add_action(
+                amenu,
+                "AI help\u2026",
+                slot=self._on_ai_help,
+                tip="How the assistant works, what is sent, and how to read fixes",
+            )
+        else:
+            self.act_ai_show = None
+            add_action(
+                amenu,
+                "Install AI add-on\u2026",
+                slot=self._on_ai_install_addon,
+                tip="Install the optional AI ZIP (OpenCode chat and project "
+                "generation) next to the EXE; the base application stays AI-free",
+            )
+            add_action(
+                amenu,
+                "AI add-on help\u2026",
+                slot=self._on_ai_addon_help,
+                tip="What the optional AI add-on contains, how to install/remove "
+                "it and how to verify its hash",
+            )
+            if self._ai_addon_error:
+                status = amenu.addAction(f"AI add-on: {self._ai_addon_error}")
+                status.setEnabled(False)
 
         hmenu = bar.addMenu("&Help")
         add_action(hmenu, "Help for Current Tab", btn=self.btn_help, shortcut="F1")
+        if self._ai_addon_available:
+            add_action(
+                hmenu,
+                "AI assistant (error analysis)\u2026",
+                slot=lambda: show_tab_help(self, "AI Assistant"),
+                tip="What the assistant sends, how diagnosis and fixes work, and "
+                "the offline/OpenCode modes",
+            )
+            add_action(
+                hmenu,
+                "AI project generation and edits\u2026",
+                slot=lambda: show_tab_help(self, "AI Project Generation"),
+                tip="Templates, structured project patches, preflight and undo",
+            )
+            add_action(
+                hmenu,
+                "AI implementation details\u2026",
+                slot=lambda: show_tab_help(self, "AI Implementation"),
+                tip="Architecture, safety gates, data flow, tests and extension points",
+            )
         add_action(
             hmenu,
-            "AI assistant (error analysis)\u2026",
-            slot=lambda: show_tab_help(self, "AI Assistant"),
-            tip="What the assistant sends, how diagnosis and fixes work, and "
-            "the offline/Claude modes",
-        )
-        add_action(
-            hmenu,
-            "AI project generation and edits\u2026",
-            slot=lambda: show_tab_help(self, "AI Project Generation"),
-            tip="Templates, structured project patches, preflight and undo",
-        )
-        add_action(
-            hmenu,
-            "AI implementation details\u2026",
-            slot=lambda: show_tab_help(self, "AI Implementation"),
-            tip="Architecture, safety gates, data flow, tests and extension points",
+            "AI add-on (optional)\u2026",
+            slot=self._on_ai_addon_help,
+            tip="Install or remove the optional AI add-on; explains what it "
+            "contains and how to verify the download",
         )
         add_action(
             hmenu,
@@ -2883,7 +3018,9 @@ class MainWindow(QMainWindow):
         title = self._current_tab_title()
         # opening the Mesh Viewer shows the last mesh (recorded or generated)
         if _index == getattr(self, "mesh_viewer_tab_index", -1):
-            self._ensure_mesh_viewer_content()
+            self._ensure_mesh_viewer_content(
+                prefer_recorded=getattr(self, "_mesh_prefer_recorded", True)
+            )
             first_visit = not getattr(self, "_mesh_viewer_auto_max_done", False)
             try:
                 # The first visit always fits; later visits only correct a
@@ -5223,12 +5360,15 @@ class MainWindow(QMainWindow):
         self._mesh_sig = None
         self._viewer_geometry_sig = None
         self._mesh_deleted = False
+        self._mesh_prefer_recorded = False
+        self._mesh_build_generation += 1
         self._allow_auto_results = False
         self._allow_auto_nf2ff = False
         self._reset_ai_project_state()
         self._discard_result_state(reason, include_mesh=True)
         self._reset_status_bar()
         self._update_run_actions()
+        self._schedule_mesh_viewer_refresh(prefer_recorded=False)
 
     def _confirm_replace_staged_run(self) -> bool:
         """A new run replaces only an *uncommitted* staging folder."""
@@ -5267,6 +5407,8 @@ class MainWindow(QMainWindow):
         self._mesh_sig = None
         self._viewer_geometry_sig = None
         self._mesh_deleted = False
+        self._mesh_prefer_recorded = True
+        self._mesh_build_generation += 1
         self._allow_auto_results = False
         self._allow_auto_nf2ff = False
         self._last_sim_report_text = ""
@@ -5308,6 +5450,8 @@ class MainWindow(QMainWindow):
             self._sweep_work = None
             self._project_store_obj = None
             self._mesh_sig = None  # different project -> loaded CSX is unknown
+            self._mesh_prefer_recorded = True
+            self._mesh_build_generation += 1
             self.project = Project.load(path)
             self._reset_ai_project_state()
             self._reset_status_bar()
@@ -5384,6 +5528,7 @@ class MainWindow(QMainWindow):
             self._load_last_results()
             self._mark_project_saved()
             self._update_run_actions()
+            self._schedule_mesh_viewer_refresh()
             try:
                 if QApplication.platformName().lower() not in ("offscreen", "minimal"):
                     self._recover_staged_runs()
@@ -5422,6 +5567,32 @@ class MainWindow(QMainWindow):
             )
         menu.addSeparator()
         menu.addAction("Clear list").triggered.connect(self._clear_recent_projects)
+
+    def _replace_project_from_bridge(
+        self, project_data: dict, primitives: list[dict]
+    ) -> None:
+        """Replace the in-memory project with an MCP-patched version.
+
+        The project file is not written and the saved baseline is not touched,
+        so the GUI reports unsaved changes and the user can review/save them.
+        """
+        self.project = Project.from_dict(dict(project_data))
+        self.primitives = [dict(item) for item in primitives]
+        self.project.primitives = list(self.primitives)
+        self._mesh_sig = None
+        self._viewer_geometry_sig = None
+        self._mesh_prefer_recorded = False
+        self._mesh_build_generation += 1
+        self._sync_form_from_project()
+        self._refresh_tree()
+        self._refresh_materials()
+        self._refresh_ports()
+        self._update_window_title()
+        self._update_run_actions()
+        self.statusBar().showMessage(
+            "MCP updated the project in memory - save it to keep the changes",
+            8000,
+        )
 
     def _open_recent_project(self, path: Path) -> None:
         if not Path(path).exists():
@@ -6235,13 +6406,17 @@ class MainWindow(QMainWindow):
         blob = _json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
-    def _ensure_mesh_viewer_content(self) -> None:
+    def _ensure_mesh_viewer_content(self, prefer_recorded: bool = True) -> None:
         """Show the last mesh when the Mesh Viewer is opened.
 
         Rebuilds when the loaded CSX no longer matches the project (geometry,
         ports, dumps or mesh parameters changed); otherwise keeps it. Prefers
         recorded results only when nothing is loaded at all. The view type, slice
         plane and zoom the user set are kept across such a rebuild.
+
+        ``prefer_recorded=False`` forces a fresh build (used after a preset
+        replaces the project, so an old ``csx.xml`` in the preset's work folder
+        cannot be shown as if it belonged to the new geometry).
         """
         try:
             current = self._mesh_signature()
@@ -6252,7 +6427,11 @@ class MainWindow(QMainWindow):
             return
         if self.mesh_viewer._csx is not None and self._mesh_sig == current:
             return  # up to date
-        if self.mesh_viewer._csx is None and self._load_recorded_csx():
+        if (
+            prefer_recorded
+            and self.mesh_viewer._csx is None
+            and self._load_recorded_csx()
+        ):
             return
         if not (self.primitives or self.project.geometry_files):
             self._log("Mesh Viewer: nothing to show yet (no geometry/primitives)")
@@ -6268,6 +6447,31 @@ class MainWindow(QMainWindow):
             self._log(f"Mesh Viewer: automatic meshing failed: {e}")
         finally:
             self._auto_mesh_build = False
+
+    def _schedule_mesh_viewer_refresh(self, *, prefer_recorded: bool = True) -> None:
+        """Refresh an already-open Mesh Viewer after a project replacement.
+
+        The tab-change handler only runs when the user *enters* the Mesh Viewer.
+        A preset/open while that tab is already current used to leave the
+        cleared viewer blank until the user switched away and back.
+        """
+        QTimer.singleShot(
+            0,
+            lambda p=prefer_recorded: self._refresh_open_mesh_viewer(p),
+        )
+
+    def _refresh_open_mesh_viewer(self, prefer_recorded: bool = True) -> None:
+        idx = getattr(self, "mesh_viewer_tab_index", None)
+        if idx is None or idx < 0 or self.tabs.currentIndex() != idx:
+            return
+        if getattr(self, "_mesh_building", False):
+            return
+        self._ensure_mesh_viewer_content(prefer_recorded=prefer_recorded)
+        try:
+            self.mesh_viewer.fit_if_stale()
+        except Exception as e:  # noqa: BLE001 - a refresh must not block the load
+            print("mesh viewer refresh after project change failed:", e)
+        QTimer.singleShot(0, self.mesh_viewer.sync_canvas)
 
     def _maybe_refresh_viewer_geometry(self) -> None:
         """Show geometry edits in the Mesh Viewer right away (no mesh rebuild).
@@ -10287,21 +10491,35 @@ class MainWindow(QMainWindow):
         thread = MeshBuildThread(
             self.project, list(self.primitives), self._project_work_dir(), self
         )
+        generation = int(getattr(self, "_mesh_build_generation", 0))
         thread.log.connect(self._log)
-        thread.done.connect(self._on_mesh_built)
-        thread.failed.connect(self._on_mesh_build_failed)
+        thread.done.connect(
+            lambda result, g=generation: self._on_mesh_built(result, g)
+        )
+        thread.failed.connect(
+            lambda message, g=generation: self._on_mesh_build_failed(message, g)
+        )
         self._mesh_thread = thread
         thread.start()
 
-    def _on_mesh_built(self, result) -> None:
+    def _on_mesh_built(self, result, generation: int | None = None) -> None:
         """GUI-thread slot: finish a background mesh build."""
+        stale = (
+            generation is not None
+            and generation != int(getattr(self, "_mesh_build_generation", 0))
+        )
         try:
-            self._finish_mesh_build(result)
-            if str(getattr(self, "_last_run_message", "")).startswith(
-                "Mesh build failed"
-            ):
-                self._last_run_message = ""
-                self._refresh_ai_context()
+            if stale:
+                self._log(
+                    "Mesh build finished for a replaced project — result discarded"
+                )
+            else:
+                self._finish_mesh_build(result)
+                if str(getattr(self, "_last_run_message", "")).startswith(
+                    "Mesh build failed"
+                ):
+                    self._last_run_message = ""
+                    self._refresh_ai_context()
         except Exception as e:  # noqa: BLE001
             self._set_mesh_report(f"ERROR: {e}")
             self._log(f"Mesh build failed: {e}\n{traceback.format_exc()}")
@@ -10309,19 +10527,40 @@ class MainWindow(QMainWindow):
             self._mesh_building = False
             self.btn_build_mesh.setEnabled(True)
             self._mesh_thread = None
+        if stale:
+            self._schedule_mesh_viewer_refresh(
+                prefer_recorded=getattr(self, "_mesh_prefer_recorded", True)
+            )
 
-    def _on_mesh_build_failed(self, message: str) -> None:
+    def _on_mesh_build_failed(
+        self, message: str, generation: int | None = None
+    ) -> None:
         """GUI-thread slot: the background mesh build raised."""
-        self._set_mesh_report(f"ERROR: {message}")
-        self._log(f"Mesh build failed: {message}")
-        self._last_run_report = None
-        self._last_run_work = None
-        self._last_run_log_path = None
-        self._last_run_message = f"Mesh build failed: {message}"
-        self._refresh_ai_context()
-        self._mesh_building = False
-        self.btn_build_mesh.setEnabled(True)
-        self._mesh_thread = None
+        stale = (
+            generation is not None
+            and generation != int(getattr(self, "_mesh_build_generation", 0))
+        )
+        try:
+            if stale:
+                self._log(
+                    "Mesh build failed for a replaced project — result discarded"
+                )
+            else:
+                self._set_mesh_report(f"ERROR: {message}")
+                self._log(f"Mesh build failed: {message}")
+                self._last_run_report = None
+                self._last_run_work = None
+                self._last_run_log_path = None
+                self._last_run_message = f"Mesh build failed: {message}"
+                self._refresh_ai_context()
+        finally:
+            self._mesh_building = False
+            self.btn_build_mesh.setEnabled(True)
+            self._mesh_thread = None
+        if stale:
+            self._schedule_mesh_viewer_refresh(
+                prefer_recorded=getattr(self, "_mesh_prefer_recorded", True)
+            )
 
     def _ensure_patch_primitives(self) -> None:
         """Patch-preset fallback: derive primitives from patch_params if empty."""
@@ -10756,6 +10995,8 @@ class MainWindow(QMainWindow):
             return
         if not self._check_engine_capabilities():
             return
+        if not self._preflight_run_checks():
+            return
         if not self._confirm_replace_staged_run():
             return
         self._discard_result_state("new simulation")
@@ -10772,15 +11013,6 @@ class MainWindow(QMainWindow):
         if not self._check_run_disk_space(work):
             return
         f0 = self.project.mesh.target_frequency or 2.45e9
-        fc = max(1e6, 0.5 * abs(self.project.mesh.stop_frequency - self.project.mesh.start_frequency))
-        # User-controlled max_timesteps — warn below recommended floor, do not silently override.
-        min_ts = 150_000
-        user_ts = int(self.project.sim.max_timesteps or 0)
-        if user_ts < min_ts:
-            self._log(
-                f"WARNING: max_timesteps={user_ts} < recommended {min_ts} "
-                f"(f0={f0/1e9:.3f} GHz, fc={fc/1e9:.3f} GHz). Using your value — may not converge."
-            )
         self._log_computed_summary()
         self._run_step("Generating run script")
         try:
@@ -11346,6 +11578,112 @@ class MainWindow(QMainWindow):
                 self._log(f"Mesh Viewer engine-cell mark failed: {e}")
         return text
 
+    def _preflight_run_checks(self) -> bool:
+        """Ask about conditions that can hide the antenna pattern.
+
+        Runs before the staging folder is created, so Abort leaves the
+        project and the previous run untouched.  The mode is stored in
+        ``sim.run_check_mode`` (Simulation Parameters -> Pre-run checks).
+        """
+        from app.simulation.run_checks import (
+            apply_repairs,
+            check_run,
+            issue_summary,
+            normalize_run_check_mode,
+            repair_plan,
+        )
+
+        mode = normalize_run_check_mode(
+            getattr(self.project.sim, "run_check_mode", "ask")
+        )
+        if mode == "ignore":
+            return True
+        result = check_run(
+            self.project,
+            self.primitives,
+            getattr(self, "_last_mesh_timing", None),
+        )
+        self._last_run_check = result
+        if not result.issues:
+            return True
+        for issue in result.issues:
+            self._log(
+                f"Pre-run check [{issue.severity}] {issue.title}: {issue.detail}"
+            )
+        if mode == "warn":
+            self._log(
+                "Pre-run check: continuing because 'Warn in log and continue' "
+                "is selected."
+            )
+            return True
+        if mode == "abort":
+            QMessageBox.warning(
+                self,
+                "Simulation aborted",
+                "The pre-run check refused the run:\n\n"
+                f"{issue_summary(result)}\n\n"
+                "Fix the settings, or change Simulation Parameters -> "
+                "Pre-run checks to 'Ask before starting' or 'Warn in log and "
+                "continue'.",
+            )
+            self._log("Simulation aborted by the pre-run check (mode=abort).")
+            return False
+
+        from app.ui.run_check_dialog import RunCheckDialog
+
+        # Compute the exact safe changes without touching the project: the
+        # dialog shows them and only its "Apply fixes" choice applies them.
+        plan = repair_plan(self.project, self.primitives, result)
+        if plan:
+            self._log(
+                "Pre-run check: available repair (not applied yet): "
+                + "; ".join(plan)
+            )
+        dlg = RunCheckDialog(result, self, repair_plan=plan)
+        if not dlg.exec() or dlg.choice == "abort":
+            self._log("Simulation cancelled in the pre-run check.")
+            return False
+        if dlg.choice == "repair":
+            applied = apply_repairs(self.project, self.primitives, result)
+            if applied:
+                self._sync_form_from_project()
+                self._log("Pre-run repair applied: " + "; ".join(applied))
+            else:
+                self._log("Pre-run repair: no safe change could be applied.")
+            remaining = check_run(
+                self.project,
+                self.primitives,
+                getattr(self, "_last_mesh_timing", None),
+            )
+            for issue in remaining.issues:
+                self._log(
+                    f"Pre-run check remaining [{issue.severity}] "
+                    f"{issue.title}: {issue.detail}"
+                )
+        if dlg.remember_warn:
+            self._set_run_check_mode("warn")
+            self._log(
+                "Pre-run checks will only log warnings for this project from "
+                "now on (Simulation Parameters -> Pre-run checks)."
+            )
+        return True
+
+    def _set_run_check_mode(self, mode: str) -> None:
+        """Store the pre-run mode and mirror it into the hidden/deferred panel."""
+        from PySide6.QtCore import QSignalBlocker
+
+        from app.simulation.run_checks import normalize_run_check_mode
+
+        mode = normalize_run_check_mode(mode)
+        self.project.sim.run_check_mode = mode
+        combo = getattr(self.sim_params, "cmb_run_check", None)
+        if combo is not None:
+            index = combo.findData(mode)
+            if index >= 0:
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(index)
+        self.sim_params.refresh_computed(self.project)
+
     def _on_show_sim_status(self) -> None:
         """Simulation menu: status / quality report of the last run."""
         from app.ui.report_dialog import show_report
@@ -11366,7 +11704,11 @@ class MainWindow(QMainWindow):
             "convergence, mesh-vs-engine timestep and the passivity of the "
             "measured S-parameters.",
             save_name="simulation_status.txt",
-            ai_cb=self._on_ai_explain_last_run,
+            ai_cb=(
+                self._on_ai_explain_last_run
+                if getattr(self, "_ai_addon_available", False)
+                else None
+            ),
         )
 
     def _on_abort(self) -> None:
@@ -11375,6 +11717,45 @@ class MainWindow(QMainWindow):
         self._log("Abort requested")
 
     # ------------------------------------------------------------- AI assistant
+    def _require_ai_addon(self) -> bool:
+        if getattr(self, "_ai_addon_available", False):
+            return True
+        detail = str(getattr(self, "_ai_addon_error", "") or "").strip()
+        text = (
+            "The optional AI add-on is not installed.\n\n"
+            "Use AI -> Install AI add-on... and choose the "
+            "VisualopenEMS_AI_v*.zip from the release page. The base "
+            "application works without it."
+        )
+        if detail:
+            text += f"\n\nStatus: {detail}"
+        QMessageBox.information(self, "AI add-on", text)
+        return False
+
+    def _on_ai_install_addon(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Install AI add-on",
+            "",
+            "AI add-on (*.zip);;All files (*)",
+        )
+        if not path:
+            return
+        ok, message = install_ai_addon_zip(path)
+        if ok:
+            QMessageBox.information(
+                self,
+                "AI add-on",
+                "The AI add-on was installed:\n"
+                f"{message}\n\nRestart VisualopenEMS to load it.",
+            )
+            self._log(f"AI add-on installed: {message}")
+        else:
+            QMessageBox.warning(self, "AI add-on", message)
+
+    def _on_ai_addon_help(self) -> None:
+        show_tab_help(self, "AI Add-on")
+
     def _show_ai_panel(self) -> None:
         panel = getattr(self, "_ai_panel", None)
         dock = getattr(self, "_ai_dock", None)
@@ -11383,7 +11764,7 @@ class MainWindow(QMainWindow):
         dock.show()
         dock.raise_()
         try:
-            self.resizeDocks([dock], [430], Qt.Orientation.Horizontal)
+            self.resizeDocks([dock], [420], Qt.Orientation.Horizontal)
         except Exception:  # noqa: BLE001 - layout hint only
             pass
         panel.raise_()
@@ -11399,9 +11780,6 @@ class MainWindow(QMainWindow):
             panel.show_sources()
 
     def _on_ai_clear(self) -> None:
-        from app.ai.backend import forget_session
-
-        forget_session(self._ai_session_id)
         self._ai_session_id = ""
         self._ai_last_prompt = ""
         panel = getattr(self, "_ai_panel", None)
@@ -11412,6 +11790,8 @@ class MainWindow(QMainWindow):
             )
 
     def _on_ai_settings(self) -> None:
+        if not self._require_ai_addon():
+            return
         from app.ai.knowledge import invalidate_knowledge_cache
         from app.ui.ai_settings_dialog import AiSettingsDialog
 
@@ -11443,7 +11823,50 @@ class MainWindow(QMainWindow):
         )
         return reply == QMessageBox.StandardButton.Yes
 
+    def _on_ai_create_from_source(self) -> None:
+        """Create a complete project from a prompt and/or datasheet/image."""
+        if not self._require_ai_addon():
+            return
+        from app.ai.templates import GeneratedProject
+        from app.models.project import Project
+        from app.ui.project_patch_dialog import ProjectPatchDialog
+
+        if not self._confirm_replace_project(
+            "Create project from prompt / datasheet",
+            "The generated project will replace the current editor content. "
+            "It is not saved automatically; use File -> Save As afterwards.",
+        ):
+            return
+        blank = Project.new_default("AI generated project")
+        dlg = ProjectPatchDialog(
+            blank, [], self.settings, self, create_mode=True
+        )
+        if not dlg.exec():
+            return
+        if (
+            dlg.patch is None
+            or dlg.result_project is None
+            or dlg.result_primitives is None
+        ):
+            return
+        notes = list(dlg.patch.assumptions or [])
+        if dlg.patch.summary:
+            notes.insert(0, dlg.patch.summary)
+        generated = GeneratedProject(
+            template_id="ai_source",
+            title=dlg.patch.title or "AI generated project",
+            project=dlg.result_project,
+            primitives=list(dlg.result_primitives),
+            parameters={},
+            notes=notes,
+            source="prompt / datasheet",
+        )
+        self._install_generated_project(generated, dlg.preflight_report)
+        self._log("AI project generated from prompt/datasheet")
+
     def _on_ai_generate_project(self) -> None:
+        if not self._require_ai_addon():
+            return
         from app.ui.project_generator import ProjectGeneratorDialog
 
         if not self._confirm_replace_project(
@@ -11502,14 +11925,16 @@ class MainWindow(QMainWindow):
             text += "\n\n" + report.text()
         self.geom_info.setPlainText(text)
         self._log(
-            f"Generated project '{generated.title}' from template "
-            f"'{generated.template_id}'"
+            f"Generated project '{generated.title}' from "
+            + (generated.source or f"template '{generated.template_id}'")
         )
         for line in text.splitlines()[:30]:
             self._log(line)
         self._refresh_ai_context()
 
     def _on_ai_edit_project(self) -> None:
+        if not self._require_ai_addon():
+            return
         from app.ui.project_patch_dialog import ProjectPatchDialog
 
         try:
@@ -11668,6 +12093,8 @@ class MainWindow(QMainWindow):
         panel.show_prompt_preview(prompt)
 
     def _on_ai_explain_last_run(self) -> None:
+        if not self._require_ai_addon():
+            return
         self._show_ai_panel()
         panel = getattr(self, "_ai_panel", None)
         if panel is None:
@@ -11686,14 +12113,13 @@ class MainWindow(QMainWindow):
         if backend is None:
             panel.set_status(
                 "Offline mode: the deterministic diagnosis and safe fixes are "
-                "shown. Choose Claude in AI settings to ask a language model."
+                "shown. Choose OpenCode in AI settings to ask a language model."
             )
             return
         if not backend.is_available():
             panel.set_status(
-                "The Anthropic Python SDK is not installed ('pip install "
-                "anthropic'), or use offline mode. The deterministic diagnosis "
-                "is still valid."
+                "OpenCode was not found. Set the command in AI settings, or use "
+                "offline mode. The deterministic diagnosis is still valid."
             )
             return
         if self._last_run_report is None and not str(
@@ -11734,7 +12160,7 @@ class MainWindow(QMainWindow):
             if panel is not None:
                 panel.append_user(question)
                 panel.append_system(
-                    "Offline mode is active. Open AI settings to use Claude, "
+                    "Offline mode is active. Open AI settings to use OpenCode, "
                     "or click Explain last run for the deterministic diagnosis."
                 )
             return
@@ -11742,8 +12168,7 @@ class MainWindow(QMainWindow):
             if panel is not None:
                 panel.append_user(question)
                 panel.append_system(
-                    "The Anthropic Python SDK is not installed. Run "
-                    "'pip install anthropic'."
+                    "OpenCode was not found. Set the command in AI settings."
                 )
             return
         diagnosis = self._ai_diagnosis()
@@ -11753,9 +12178,14 @@ class MainWindow(QMainWindow):
         self._start_ai_request(question, diagnosis)
 
     def _ai_backend(self):
-        from app.ai.backend import make_backend
+        provider = str(getattr(self.settings, "ai_provider", "offline") or "offline")
+        if provider == "offline":
+            return None
+        from app.ai.backend import OpenCodeBackend
 
-        return make_backend(self.settings)
+        return OpenCodeBackend(
+            str(getattr(self.settings, "ai_opencode_cmd", "opencode") or "opencode")
+        )
 
     def _start_ai_request(self, question: str, diagnosis=None) -> None:
         from app.ai.worker import AiWorker
@@ -11770,7 +12200,7 @@ class MainWindow(QMainWindow):
         panel.append_user(question)
         panel.begin_assistant()
         panel.set_busy(True)
-        panel.set_status("Waiting for Claude…")
+        panel.set_status("Waiting for OpenCode…")
 
         worker = AiWorker(
             backend,
@@ -11829,7 +12259,7 @@ class MainWindow(QMainWindow):
                         "No project change applied."
                     )
                 elif not getattr(reply, "error", ""):
-                    panel.set_status("Claude returned no text.")
+                    panel.set_status("OpenCode returned no text.")
                 self._refresh_ai_context()
         finally:
             self._ai_worker = None
@@ -11922,6 +12352,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_ai_undo(self) -> None:
+        if not self._require_ai_addon():
+            return
         saved = getattr(self, "_ai_undo", None)
         if saved is None:
             QMessageBox.information(
@@ -11966,11 +12398,13 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(title)
         box.setText(text)
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        ai_button = box.addButton(
-            "Explain with AI", QMessageBox.ButtonRole.ActionRole
-        )
+        ai_button = None
+        if self._ai_addon_available:
+            ai_button = box.addButton(
+                "Explain with AI", QMessageBox.ButtonRole.ActionRole
+            )
         box.exec()
-        if box.clickedButton() is ai_button:
+        if ai_button is not None and box.clickedButton() is ai_button:
             self._on_ai_explain_last_run()
 
     def _on_field_autoplay_toggled(self, on: bool) -> None:
@@ -12060,6 +12494,143 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
 
+    def _viewer_color_targets(self) -> dict[str, list]:
+        """Main viewers plus their pop-outs (all receive the same palette)."""
+        field_targets = [self.vtk_viewer]
+        win = getattr(self.vtk_viewer, "_popout_win", None)
+        if win is not None and getattr(win, "viewer", None) is not None:
+            field_targets.append(win.viewer)
+        design_targets = [self.design_viewer]
+        pop = getattr(self.design_viewer, "_popout_win", None)
+        if pop is not None and getattr(pop, "viewer", None) is not None:
+            design_targets.append(pop.viewer)
+        antenna_targets = [self.antenna_viewer]
+        win3 = getattr(self.antenna_viewer, "_vtk3d_win", None)
+        if win3 is not None and getattr(win3, "viewer", None) is not None:
+            antenna_targets.append(win3.viewer)
+        return {
+            "field": field_targets,
+            "design": design_targets,
+            "antenna": antenna_targets,
+        }
+
+    def _apply_viewer_color_schemes(
+        self, values: dict, *, persist: bool = False
+    ) -> None:
+        """Push the palette to every open VTK viewer (and pop-out)."""
+        supplied = dict(values or {})
+        targets = self._viewer_color_targets()
+        for name, viewers in targets.items():
+            if name not in supplied:
+                continue
+            palette = dict(supplied.get(name) or {})
+            for viewer in viewers:
+                try:
+                    viewer.set_colors(palette)
+                except Exception as exc:  # noqa: BLE001 - never block on a colour
+                    print(f"apply {name} viewer colours failed: {exc}")
+        mesh = dict(supplied.get("mesh") or {})
+        if mesh:
+            mesh_colors = dict(mesh.get("colors") or {})
+            self.mesh_viewer.blockSignals(True)
+            try:
+                self.mesh_viewer.set_colors(mesh_colors)
+                self.mesh_viewer.set_critical_threshold(
+                    float(mesh.get("critical_threshold", 1.0))
+                )
+            except Exception as exc:  # noqa: BLE001
+                print("apply Mesh Viewer colours failed:", exc)
+            finally:
+                self.mesh_viewer.blockSignals(False)
+            try:
+                self._sync_critical_menu()
+            except Exception:  # noqa: BLE001 - menu sync is optional
+                pass
+            design_color = str(mesh.get("design_mesh_color") or "#ffffff")
+            try:
+                design_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(mesh.get("design_mesh_opacity", 25.0)) / 100.0,
+                    ),
+                )
+            except (TypeError, ValueError):
+                design_opacity = 0.25
+            for viewer in targets.get("design", []):
+                try:
+                    viewer.set_mesh_color(design_color)
+                    viewer.set_mesh_opacity(design_opacity)
+                except Exception as exc:  # noqa: BLE001
+                    print("apply 3D Design mesh plane failed:", exc)
+        if not persist:
+            return
+        if "field" in supplied:
+            self.settings.field_viewer_colors = dict(supplied.get("field") or {})
+        if "design" in supplied:
+            self.settings.design_viewer_colors = dict(supplied.get("design") or {})
+        if "antenna" in supplied:
+            self.settings.antenna_vtk_colors = dict(supplied.get("antenna") or {})
+        if mesh:
+            self.settings.mesh_viewer_colors = dict(mesh.get("colors") or {})
+            self.settings.mesh_critical_min_penalty = float(
+                mesh.get("critical_threshold", 1.0)
+            )
+            self.settings.design_mesh_color = str(
+                mesh.get("design_mesh_color") or "#ffffff"
+            )
+            try:
+                self.settings.design_mesh_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(mesh.get("design_mesh_opacity", 25.0)) / 100.0,
+                    ),
+                )
+            except (TypeError, ValueError):
+                self.settings.design_mesh_opacity = 0.25
+        self.settings.save()
+
+    def _on_viewer_colors(self, group: str = "field") -> None:
+        """Settings menu: edit one viewer palette with live preview."""
+        from app.ui.viewer_colors_dialog import ViewerColorsDialog
+
+        snapshot = {
+            "field": self.vtk_viewer.colors(),
+            "design": self.design_viewer.colors(),
+            "antenna": self.antenna_viewer.colors(),
+            "mesh": {
+                "colors": self.mesh_viewer.colors(),
+                "critical_threshold": self.mesh_viewer.critical_threshold(),
+                "design_mesh_color": self.design_viewer.mesh_color(),
+                "design_mesh_opacity": self.design_viewer.mesh_opacity() * 100.0,
+            },
+        }
+        dlg = ViewerColorsDialog(
+            self,
+            group=group,
+            field_colors=snapshot["field"],
+            design_colors=snapshot["design"],
+            antenna_colors=snapshot["antenna"],
+            mesh_colors=snapshot["mesh"]["colors"],
+            critical_threshold=snapshot["mesh"]["critical_threshold"],
+            design_mesh_color=snapshot["mesh"]["design_mesh_color"],
+            design_mesh_opacity=snapshot["mesh"]["design_mesh_opacity"],
+            on_preview=lambda values: self._apply_viewer_color_schemes(values),
+            on_restore=lambda: self._apply_viewer_color_schemes(snapshot),
+        )
+        accepted = dlg.exec()
+        if not accepted:
+            # The dialog restores on reject; repeat for safety (preview may have
+            # been applied more than once).
+            self._apply_viewer_color_schemes(snapshot)
+            return
+        values = dlg.values()
+        self._apply_viewer_color_schemes(values, persist=True)
+        self._log(
+            "Viewer colours saved (Field Viewer, 3D Design and Antenna 3D)."
+        )
+
     def _on_viewer_settings(self) -> None:
         """Settings menu: all Field Viewer display defaults.
 
@@ -12077,35 +12648,36 @@ class MainWindow(QMainWindow):
         from app.ui.vtk_viewer import DEFAULT_VIEWER_LAYOUT, VIEWER_LAYOUTS, VIEW_PRESETS
 
         dlg = _ConfirmDiscardDialog(self)
-        dlg.setWindowTitle("Viewer settings")
-        dlg.resize(540, 470)
+        dlg.setWindowTitle("Field Viewer settings")
+        dlg.resize(620, 560)
         geo = self._dialog_geometry("viewer_settings_tabs")
         if geo is not None:
             dlg.restoreGeometry(geo)
         root = QVBoxLayout(dlg)
         tabs = QTabWidget()
         root.addWidget(tabs, 1)
+        tab_field_colors = QWidget()
+        field_colors_layout = QVBoxLayout(tab_field_colors)
+        from app.ui.viewer_colors_dialog import ViewerColorsDialog
+
+        self._field_colors_panel = ViewerColorsDialog(
+            self,
+            group="field",
+            field_colors=self.vtk_viewer.colors(),
+            embed=True,
+        )
+        field_colors_layout.addWidget(self._field_colors_panel.page_widget)
         tab_viewer = QWidget()
         viewer_layout = QVBoxLayout(tab_viewer)
-        tab_colour = QWidget()
-        colour_layout = QVBoxLayout(tab_colour)
         tab_bar = QWidget()
         bar_layout = QVBoxLayout(tab_bar)
-        tab_mesh = QWidget()
-        mesh_color_layout = QVBoxLayout(tab_mesh)
         tab_mouse = QWidget()
         mouse_layout = QVBoxLayout(tab_mouse)
+        tabs.addTab(tab_field_colors, "Colours")
         tabs.addTab(tab_viewer, "Viewer")
-        tabs.addTab(tab_colour, "Colour")
-        tabs.addTab(tab_bar, "Colour bar")
-        tabs.addTab(tab_mesh, "Mesh colours")
+        tabs.addTab(tab_bar, "Colour Scale")
         tabs.addTab(tab_mouse, "Mouse")
-        try:
-            tabs.setCurrentIndex(
-                max(0, min(4, int(getattr(self.settings, "viewer_settings_tab", 0))))
-            )
-        except (TypeError, ValueError):
-            tabs.setCurrentIndex(0)
+        tabs.setCurrentIndex(0)
 
         # --- layout mode (B = docked panel, C = minimal + Display popup) -----
         grp_layout = QGroupBox("Layout")
@@ -12249,7 +12821,7 @@ class MainWindow(QMainWindow):
         csform.addRow("", chk_reverse)
         csform.addRow("Colour steps", spn_steps)
         csform.addRow("Preview", lbl_preview)
-        colour_layout.addWidget(grp_cs)
+        bar_layout.addWidget(grp_cs)
 
         # --- colour-bar geometry / font --------------------------------------
         from app.ui.vtk_viewer import COLOR_BAR_FONTS, DEFAULT_COLOR_BAR
@@ -12360,98 +12932,6 @@ class MainWindow(QMainWindow):
         tform.addRow("Rotation", spn_title_rot)
         bar_layout.addWidget(grp_title)
 
-        # --- Mesh Viewer overlay colours + critical-cell threshold ----------
-        from app.ui.mesh_viewer import CRITICAL_PENALTY_STEPS, DEFAULT_MESH_COLORS
-
-        grp_mesh = QGroupBox("Mesh Viewer overlays")
-        mform = QFormLayout(grp_mesh)
-        mesh_colors = dict(DEFAULT_MESH_COLORS)
-        mesh_colors.update(self.mesh_viewer.colors())
-
-        def _color_button(key: str, label: str, tip: str) -> QPushButton:
-            btn = QPushButton()
-
-            def _paint() -> None:
-                color = QColor(mesh_colors.get(key, "#000000"))
-                btn.setText(color.name())
-                btn.setStyleSheet(
-                    f"background-color:{color.name()}; "
-                    f"color:{'white' if color.lightness() < 128 else 'black'};"
-                )
-
-            def _choose() -> None:
-                color = QColorDialog.getColor(QColor(mesh_colors.get(key, "#000000")), dlg, label)
-                if color.isValid():
-                    mesh_colors[key] = color.name()
-                    _paint()
-
-            btn.setToolTip(tip)
-            btn.clicked.connect(_choose)
-            _paint()
-            mform.addRow(label, btn)
-            return btn
-
-        _color_button("grid", "Mesh grid", "Colour of the mesh grid lines.")
-        _color_button("domain", "Domain frame", "Colour of the dashed FDTD domain outline.")
-        _color_button("nf2ff", "NF2FF frame", "Colour of the NF2FF integration box.")
-        _color_button("port", "Ports (active)", "Colour of active ports.")
-        _color_button("port_inactive", "Ports (inactive)", "Colour of switched-off ports.")
-        _color_button(
-            "critical",
-            "Critical cells",
-            "Base colour of critical cells. The fill gets stronger at 10x/100x runtime penalty.",
-        )
-        cmb_penalty = QComboBox()
-        for value in CRITICAL_PENALTY_STEPS:
-            label = "1x (all)" if value == 1.0 else f"{value:g}x"
-            cmb_penalty.addItem(label, value)
-        idx_pen = cmb_penalty.findData(self.mesh_viewer.critical_threshold())
-        cmb_penalty.setCurrentIndex(idx_pen if idx_pen >= 0 else 0)
-        cmb_penalty.setToolTip(
-            "Hide critical cells below this runtime penalty.\n"
-            "Fine steps from 1x to 10x, then coarser to 100x."
-        )
-        mform.addRow("Critical threshold", cmb_penalty)
-        mesh_color_layout.addWidget(grp_mesh)
-
-        # --- 3D Design mesh section-plane colour (default white) -----------
-        grp_design = QGroupBox("3D Design mesh plane")
-        dform = QFormLayout(grp_design)
-        design_color = {
-            "value": QColor(
-                str(getattr(self.settings, "design_mesh_color", "#ffffff"))
-            )
-        }
-        if not design_color["value"].isValid():
-            design_color["value"] = QColor("#ffffff")
-        btn_design_color = QPushButton()
-
-        def _paint_design_color() -> None:
-            color = design_color["value"]
-            btn_design_color.setText(color.name())
-            btn_design_color.setStyleSheet(
-                f"background-color:{color.name()}; "
-                f"color:{'white' if color.lightness() < 128 else 'black'};"
-            )
-
-        def _choose_design_color() -> None:
-            color = QColorDialog.getColor(
-                design_color["value"], dlg, "3D mesh plane"
-            )
-            if color.isValid():
-                design_color["value"] = color
-                _paint_design_color()
-
-        btn_design_color.setToolTip(
-            "Colour of the mesh grid on the 3D Design section plane.\n"
-            "Default: white."
-        )
-        btn_design_color.clicked.connect(_choose_design_color)
-        _paint_design_color()
-        dform.addRow("Mesh grid colour", btn_design_color)
-        mesh_color_layout.addWidget(grp_design)
-        mesh_color_layout.addStretch(1)
-
         # --- 3D mouse navigation (Field Viewer + 3D Design) ----------------
         mouse_opts = self.vtk_viewer.mouse_options()
         grp_mouse = QGroupBox("3D mouse navigation")
@@ -12509,7 +12989,6 @@ class MainWindow(QMainWindow):
         mouse_layout.addStretch(1)
 
         viewer_layout.addStretch(1)
-        colour_layout.addStretch(1)
         bar_layout.addStretch(1)
 
         hint = QLabel(
@@ -12532,9 +13011,7 @@ class MainWindow(QMainWindow):
             "color_bar": self.vtk_viewer.color_bar_options(),
             "layout": self.vtk_viewer.layout_mode(),
             "mouse": self.vtk_viewer.mouse_options(),
-            "mesh_colors": self.mesh_viewer.colors(),
-            "design_mesh_color": self.design_viewer.mesh_color(),
-            "critical_threshold": self.mesh_viewer.critical_threshold(),
+            "field_colors": self.vtk_viewer.colors(),
         }
 
         def _collect_options() -> dict:
@@ -12577,11 +13054,7 @@ class MainWindow(QMainWindow):
                     "swap_buttons": bool(chk_swap_buttons.isChecked()),
                     "right_button_pan": bool(chk_right_pan.isChecked()),
                 },
-                "mesh_colors": dict(mesh_colors),
-                "design_mesh_color": design_color["value"].name(),
-                "critical_threshold": float(
-                    cmb_penalty.currentData() or 1.0
-                ),
+                "field_colors": self._field_colors_panel.values()["field"],
             }
 
         def _confirm_discard() -> bool:
@@ -12628,9 +13101,8 @@ class MainWindow(QMainWindow):
                 target.set_color_bar_options(dict(opts["color_bar"]))
                 target.set_layout_mode(str(opts["layout"]))
                 target.set_mouse_options(dict(opts["mouse"]))
-            self.mesh_viewer.set_colors(dict(opts["mesh_colors"]))
-            self.mesh_viewer.set_critical_threshold(
-                float(opts["critical_threshold"])
+            self._apply_viewer_color_schemes(
+                {"field": dict(opts["field_colors"])}
             )
             design_viewer = getattr(self, "design_viewer", None)
             design_targets = [design_viewer]
@@ -12639,7 +13111,6 @@ class MainWindow(QMainWindow):
                 design_targets.append(pop.viewer)
             for target in design_targets:
                 if target is not None:
-                    target.set_mesh_color(str(opts["design_mesh_color"]))
                     target.set_mouse_options(dict(opts["mouse"]))
             if not persist:
                 return
@@ -12653,11 +13124,7 @@ class MainWindow(QMainWindow):
             self.settings.field_viewer_color_bar = dict(opts["color_bar"])
             self.settings.field_viewer_layout = str(opts["layout"])
             self.settings.field_viewer_mouse = dict(opts["mouse"])
-            self.settings.mesh_viewer_colors = dict(opts["mesh_colors"])
-            self.settings.design_mesh_color = str(opts["design_mesh_color"])
-            self.settings.mesh_critical_min_penalty = float(
-                opts["critical_threshold"]
-            )
+            self.settings.field_viewer_colors = dict(opts["field_colors"])
             self.settings.save()
 
         bb = QDialogButtonBox(
@@ -12705,8 +13172,7 @@ class MainWindow(QMainWindow):
             f", {color_scale['steps']} step(s); title="
             f"{'left' if title_options['left'] else 'top'}"
             f", {title_options['size']} pt; bar={bar_options['font']}"
-            f" {bar_options['font_size']} pt; layout={options['layout']}; "
-            f"3D mesh={options['design_mesh_color']})"
+            f" {bar_options['font_size']} pt; layout={options['layout']})"
         )
 
     def _log_engine_hint(self) -> None:
@@ -13016,16 +13482,27 @@ class MainWindow(QMainWindow):
             QDoubleSpinBox,
             QFormLayout as QFL,
             QGroupBox,
+            QScrollArea,
             QVBoxLayout,
+            QWidget,
         )
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Settings")
-        dlg.resize(520, 690)
+        dlg.setWindowTitle("General Settings")
+        dlg.resize(540, 720)
         geo = self._dialog_geometry("settings_main")
         if geo is not None:
             dlg.restoreGeometry(geo)
         root = QVBoxLayout(dlg)
+        # The dialog grew over time; keep the buttons reachable on small
+        # screens by scrolling the options instead of the whole window.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
 
         form = QFL()
         e_fc = QLineEdit(self.settings.freecad_cmd)
@@ -13066,7 +13543,7 @@ class MainWindow(QMainWindow):
 
         btn_engine.clicked.connect(_open_engine_dialog)
         form.addRow("", btn_engine)
-        root.addLayout(form)
+        body.addLayout(form)
 
         # --- Port defaults (FreeCAD import + Add Port seed) ---
         grp = QGroupBox("Port defaults")
@@ -13108,7 +13585,7 @@ class MainWindow(QMainWindow):
         pform.addRow("", chk_excite)
         pform.addRow("Default mesh dirs", cmb_mesh)
         pform.addRow("Default direction", cmb_dir)
-        root.addWidget(grp)
+        body.addWidget(grp)
 
         hint = QLabel(
             "Port defaults fill values FreeCAD omitted (PORT_* points have no R/type).\n"
@@ -13116,7 +13593,7 @@ class MainWindow(QMainWindow):
             "Edit single ports later in Ports / Dumps (double-click)."
         )
         hint.setWordWrap(True)
-        root.addWidget(hint)
+        body.addWidget(hint)
 
         # --- Antenna pattern viewer: 3D quality vs. rotation speed ---
         grp_ant = QGroupBox("Antenna 3D viewer")
@@ -13135,7 +13612,7 @@ class MainWindow(QMainWindow):
             "Fast rotates smoothest; High looks finest but needs more CPU."
         )
         aform.addRow("Quality / speed", cmb_3dq)
-        root.addWidget(grp_ant)
+        body.addWidget(grp_ant)
 
         # --- Geometry variables: optional name completion ---
         grp_vars = QGroupBox("Geometry variables")
@@ -13151,15 +13628,67 @@ class MainWindow(QMainWindow):
             "other geometry fields. Turn off if the popup disturbs typing."
         )
         vform.addRow(chk_var_complete)
-        root.addWidget(grp_vars)
+        body.addWidget(grp_vars)
+
+        # --- MCP / AI control (security-relevant, off by default) ---
+        grp_mcp = QGroupBox("MCP (AI control)")
+        mform = QFL(grp_mcp)
+        chk_mcp = QCheckBox("Enable MCP server and GUI control")
+        chk_mcp.setChecked(bool(getattr(self.settings, "mcp_enabled", False)))
+        chk_mcp.setToolTip(
+            "Off by default. When enabled, a local MCP client can read/write "
+            "projects inside its allowed folders and start solver runs with "
+            "confirm=true. The setting also gates `python -m app.mcp`."
+        )
+        chk_mcp_bridge = QCheckBox(
+            "Allow MCP clients to control this running window (live bridge)"
+        )
+        chk_mcp_bridge.setChecked(
+            bool(getattr(self.settings, "mcp_live_bridge", True))
+        )
+        chk_mcp_bridge.setEnabled(chk_mcp.isChecked())
+        chk_mcp_bridge.setToolTip(
+            "The bridge listens on 127.0.0.1 only and uses a random per-session "
+            "token. A red 'MCP ACTIVE' badge appears in the status bar while it "
+            "is listening. No effect when MCP is disabled."
+        )
+        chk_mcp.toggled.connect(chk_mcp_bridge.setEnabled)
+        if self._mcp_bridge_active():
+            mcp_state = f"ACTIVE on 127.0.0.1:{self._mcp_bridge_port()}"
+            mcp_color = "#b71c1c"
+        elif not bool(getattr(self.settings, "mcp_enabled", False)):
+            mcp_state = "off"
+            mcp_color = "#455a64"
+        elif not bool(getattr(self.settings, "mcp_live_bridge", True)):
+            mcp_state = "MCP enabled, live bridge disabled"
+            mcp_color = "#8a5a00"
+        else:
+            mcp_state = "MCP enabled, live bridge not running (Save starts it)"
+            mcp_color = "#8a5a00"
+        lbl_mcp_state = QLabel(mcp_state)
+        lbl_mcp_state.setStyleSheet(f"color: {mcp_color}; font-weight: bold;")
+        mcp_note = QLabel(
+            "Off by default. Enabling MCP allows a local AI client to modify "
+            "projects and, with the live bridge, to operate this window. "
+            "Solver runs still require confirm=true. A red status-bar badge "
+            "and the window title show when the bridge is active. Changes "
+            "apply when you press Save."
+        )
+        mcp_note.setWordWrap(True)
+        mcp_note.setStyleSheet("color: #5d4037;")
+        mform.addRow(chk_mcp)
+        mform.addRow(chk_mcp_bridge)
+        mform.addRow("Live bridge", lbl_mcp_state)
+        mform.addRow(mcp_note)
+        body.addWidget(grp_mcp)
 
         ai_note = QLabel(
-            "AI assistant: Claude vs offline mode, model and context "
+            "AI assistant: OpenCode CLI vs offline mode, model and context "
             "limits are configured under AI → AI settings…."
         )
         ai_note.setWordWrap(True)
         ai_note.setStyleSheet("color: #5d4037;")
-        root.addWidget(ai_note)
+        body.addWidget(ai_note)
 
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -13184,6 +13713,8 @@ class MainWindow(QMainWindow):
         self.settings.default_port_direction = cmb_dir.currentText()
         self.settings.antenna_3d_quality = str(cmb_3dq.currentData() or "balanced")
         self.settings.variable_autocomplete = bool(chk_var_complete.isChecked())
+        self.settings.mcp_enabled = bool(chk_mcp.isChecked())
+        self.settings.mcp_live_bridge = bool(chk_mcp_bridge.isChecked())
         try:
             from app.ui.variable_field import set_variable_autocomplete_enabled
 
@@ -13205,6 +13736,150 @@ class MainWindow(QMainWindow):
             f"mesh={pd['mesh_dirs']} dir={pd['direction'] or 'auto'}; "
             f"antenna 3D: {self.settings.antenna_3d_quality}; "
             f"variable autocomplete: {'on' if self.settings.variable_autocomplete else 'off'})"
+        )
+        self._apply_mcp_settings()
+
+    # ------------------------------------------------------------ MCP control
+    def _mcp_bridge_active(self) -> bool:
+        """True while an MCP client can control this window."""
+        server = getattr(self, "_mcp_bridge", None)
+        try:
+            return bool(server is not None and server.is_listening())
+        except Exception:  # noqa: BLE001 - status must never crash the GUI
+            return False
+
+    def _mcp_bridge_port(self) -> int:
+        server = getattr(self, "_mcp_bridge", None)
+        try:
+            return int(server.port()) if server is not None else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _update_mcp_indicator(self) -> None:
+        """Show the security-relevant MCP state in the status bar and title."""
+        active = self._mcp_bridge_active()
+        enabled = bool(getattr(self.settings, "mcp_enabled", False))
+        port = self._mcp_bridge_port()
+        label = getattr(self, "lbl_mcp", None)
+        if label is not None:
+            label.setVisible(active or enabled)
+            if active:
+                label.setText(f"MCP ACTIVE  127.0.0.1:{port}")
+                label.setStyleSheet(
+                    "QLabel { background: #b71c1c; color: white; font-weight: "
+                    "bold; padding: 2px 8px; border-radius: 3px; }"
+                )
+                label.setToolTip(
+                    "MCP control is active: a local MCP client can read/write "
+                    "projects and start simulations (confirm=true required).\n"
+                    "Disable it in Settings -> MCP (AI control)."
+                )
+            elif enabled:
+                label.setText("MCP ENABLED (no GUI bridge)")
+                label.setStyleSheet(
+                    "QLabel { background: #e65100; color: white; font-weight: "
+                    "bold; padding: 2px 8px; border-radius: 3px; }"
+                )
+                label.setToolTip(
+                    "MCP is enabled. The headless server may run, but no MCP "
+                    "client can control this window (live bridge off).\n"
+                    "Change it in Settings -> MCP (AI control)."
+                )
+            else:
+                label.setText("")
+                label.setToolTip("")
+        action = getattr(self, "act_mcp_status", None)
+        if action is not None:
+            if active:
+                action.setText(f"MCP: ACTIVE (127.0.0.1:{port})")
+                action.setToolTip(
+                    "MCP control is active. Open Settings -> MCP (AI control) "
+                    "to disable it."
+                )
+            elif enabled:
+                action.setText("MCP: enabled (no live bridge)")
+                action.setToolTip(
+                    "MCP is enabled without GUI control. Open Settings -> MCP "
+                    "(AI control) to change it."
+                )
+            else:
+                action.setText("MCP: off")
+                action.setToolTip(
+                    "MCP is off by default. Open Settings -> MCP (AI control) "
+                    "to enable or disable the server and the live bridge."
+                )
+        self._update_window_title()
+
+    def _start_mcp_bridge(self) -> bool:
+        """Start the loopback bridge only when Settings -> MCP allows it."""
+        if not bool(getattr(self.settings, "mcp_enabled", False)):
+            self._stop_mcp_bridge()
+            return False
+        if not bool(getattr(self.settings, "mcp_live_bridge", True)):
+            self._stop_mcp_bridge()
+            return False
+        try:
+            headless = QApplication.platformName().lower() in (
+                "offscreen",
+                "minimal",
+            )
+        except Exception:  # noqa: BLE001
+            headless = False
+        if headless:
+            # Tests and headless launches must not publish a live endpoint.
+            return False
+        from app.ui.gui_bridge import GuiBridgeServer
+
+        if self._mcp_bridge is None:
+            self._mcp_bridge = GuiBridgeServer(self, parent=self)
+        server = self._mcp_bridge
+        if not server.is_listening() and not server.start():
+            self._log(f"MCP live bridge unavailable: {server.error}")
+            self._update_mcp_indicator()
+            return False
+        self._log(
+            "MCP live bridge ACTIVE on 127.0.0.1:%d - disable it in "
+            "Settings -> MCP (AI control)." % server.port()
+        )
+        self._update_mcp_indicator()
+        return True
+
+    def _stop_mcp_bridge(self) -> None:
+        """Stop the loopback listener and remove its discovery file."""
+        server = getattr(self, "_mcp_bridge", None)
+        if server is not None:
+            try:
+                server.stop()
+            except Exception as exc:  # noqa: BLE001 - shutdown must not raise
+                print("MCP bridge stop failed:", exc)
+        self._update_mcp_indicator()
+
+    def _apply_mcp_settings(self) -> None:
+        """Apply Settings -> MCP immediately (no restart required)."""
+        wanted = bool(getattr(self.settings, "mcp_enabled", False))
+        bridge_wanted = wanted and bool(
+            getattr(self.settings, "mcp_live_bridge", True)
+        )
+        if bridge_wanted:
+            if not self._start_mcp_bridge() and not self._mcp_bridge_active():
+                server = getattr(self, "_mcp_bridge", None)
+                error = str(getattr(server, "error", "") or "")
+                if error:
+                    QMessageBox.warning(
+                        self,
+                        "MCP live bridge",
+                        "MCP is enabled, but the live bridge could not start:\n\n"
+                        f"{error}\n\nThe headless MCP server is gated by the "
+                        "same setting. Disable MCP if you do not need it.",
+                    )
+        else:
+            self._stop_mcp_bridge()
+        self._log(
+            "MCP: %s (live bridge %s)"
+            % (
+                "enabled" if wanted else "disabled",
+                "ACTIVE" if self._mcp_bridge_active() else "off",
+            )
         )
 
 

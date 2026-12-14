@@ -75,6 +75,10 @@ def main() -> int:
     win = MainWindow(settings)
     win.setWindowIcon(app.windowIcon())
     win.show()
+    # Optional MCP control, off unless the user enabled it in
+    # Settings -> MCP (AI control). The live bridge listens on loopback only.
+    app.aboutToQuit.connect(win._stop_mcp_bridge)
+    win._start_mcp_bridge()
     # optional: "python main.py <project.json>" (or the EXE with a project file)
     start = project_arg()
     if start is not None:

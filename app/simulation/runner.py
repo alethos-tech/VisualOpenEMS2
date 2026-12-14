@@ -145,6 +145,11 @@ class SimulationRunner:
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
 
+    def kill(self) -> None:
+        """Force-stop the solver after the abort grace period."""
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+
     def wait(self, timeout: float | None = None) -> int | None:
         if not self._proc:
             return None

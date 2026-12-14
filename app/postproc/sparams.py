@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.models.port_specs import reference_mode
+from app.models.port_specs import resolved_reference
 
 
 def compute_sparams_from_ports(
@@ -32,10 +32,19 @@ def compute_sparams_from_ports(
     runs with :func:`merge_sparam_tables`.
 
     ``ref_impedance`` is the S-parameter reference (normalisation) impedance.
-    When ``None`` (default), openEMS uses each port's own resistance — the R
-    passed to ``AddLumpedPort`` (or ``Feed_R`` for MSL) — so a 73 Ω port yields
-    a 73 Ω-referenced S11 (matching CST's port impedance). Passing an explicit
-    value renormalises every port to it.
+    When ``None`` (default), each port follows its own ``sparam_ref_mode``:
+
+    * ``"auto"`` — openEMS' per-type default.  Lumped and curve ports use
+      their resistance R; MSL, coaxial, stripline and CPW ports are called
+      *without* ``ref_impedance``, so openEMS uses the line impedance it
+      extracts from the geometry (waveguide ports: the analytic wave
+      impedance).
+    * ``"port"`` — force the port resistance (Feed_R for MSL).
+    * ``"fixed"`` — use ``sparam_ref_z0``, e.g. 50 Ω for a common VNA reference.
+
+    Passing an explicit ``ref_impedance`` overrides every port.  A common
+    value is the safe choice for a multi-port Touchstone file: Touchstone 1.0
+    stores only one reference impedance, while per-port defaults may differ.
     """
     sim_dir = Path(sim_dir)
     freqs = np.asarray(freqs, dtype=float)
@@ -49,10 +58,12 @@ def compute_sparams_from_ports(
     for idx, (port_def, pobj) in enumerate(port_objects, start=1):
         name = getattr(port_def, "name", None) or f"port_{getattr(pobj, 'number', idx)}"
         _ref = ref_impedance
-        if _ref is None and reference_mode(getattr(port_def, "type", "")) == "resistance":
-            # Lumped, MSL and curve ports are terminated/referenced by their
-            # own resistance (AddLumpedPort R / AddMSLPort Feed_R / CurvePort R).
-            _ref = float(getattr(port_def, "resistance", 50.0) or 50.0)
+        if _ref is None:
+            _mode, _value = resolved_reference(port_def)
+            if _mode in ("resistance", "fixed"):
+                _ref = float(_value)
+            # "extracted": call CalcPort without ref_impedance so openEMS
+            # keeps its own Z_ref (MSL/coax/stripline/CPW/waveguide).
         try:
             try:
                 if _ref is None:
@@ -63,9 +74,11 @@ def compute_sparams_from_ports(
                 pobj.CalcPort(str(sim_dir), freqs)
             uf_ref = np.asarray(pobj.uf_ref, dtype=complex)
             uf_inc = np.asarray(pobj.uf_inc, dtype=complex)
+            _used = port_reference_impedance(port_def, pobj)
+            _ref_txt = f" ref={_used:g} ohm" if _used is not None else ""
             print(
                 f"Port {name}: |uf_inc|max={np.max(np.abs(uf_inc)):.3e} "
-                f"|uf_ref|max={np.max(np.abs(uf_ref)):.3e}"
+                f"|uf_ref|max={np.max(np.abs(uf_ref)):.3e}{_ref_txt}"
             )
             waves.append((idx, name, uf_inc, uf_ref))
             if str(getattr(port_def, "type", "")) == "waveguide" and _ref is None:
@@ -133,6 +146,30 @@ def _excited_wave_position(port_objects: list, waves: list) -> int | None:
     # no excitation flag set: the source port carries the only large uf_inc,
     # terminated (matched) ports have uf_inc ~ 0.
     return max(range(len(waves)), key=lambda p: float(np.max(np.abs(waves[p][2]))))
+
+
+def port_reference_impedance(port_def, port_obj) -> float | None:
+    """Resolved reference impedance of one port, for logs and the Touchstone header.
+
+    Must be called *after* ``CalcPort``: an extracted line/waveguide impedance
+    lives in ``port_obj.Z_ref`` only once openEMS has read the probe data.
+    Returns ``None`` for ports without an S-parameter reference (probe).
+    """
+    mode, value = resolved_reference(port_def)
+    if mode in ("resistance", "fixed"):
+        return float(value)
+    if mode == "extracted":
+        raw = getattr(port_obj, "Z_ref", None)
+        if raw is None:
+            return None
+        values = np.asarray(raw)
+        if np.iscomplexobj(values):
+            values = values.real
+        values = values.astype(float).ravel()
+        values = values[np.isfinite(values) & (values > 0.0)]
+        if values.size:
+            return float(np.median(values))
+    return None
 
 
 def load_sparams_json(path: Path | str) -> dict[str, np.ndarray]:
@@ -795,13 +832,13 @@ def write_touchstone(
     lines.append(f"! ports={n} z0={z0} ohm")
     for c in comments or []:
         lines.append(f"! {c}")
-    lines.append(f"# Hz S R {z0:g}")
-    for i, f in enumerate(freqs):
-        parts = [f"{f:.10e}"]
+    lines.append(f"# Hz S MA R {z0:g}")
+    for index, frequency in enumerate(freqs):
+        parts = [f"{frequency:.10e}"]
         # Touchstone order for n-port: S11 S21 ... Sn1 S12 S22 ... (column-major)
-        for j in range(n):
-            for i_row in range(n):
-                val = s_mat[i, i_row, j]
+        for column in range(n):
+            for row in range(n):
+                val = s_mat[index, row, column]
                 mag = abs(val)
                 ang = np.degrees(np.angle(val))
                 parts.append(f"{mag:.10e}")
@@ -936,8 +973,9 @@ def write_sparam_ascii(network, out_path: Path | str) -> Path:
 def export_sparams(sparams: dict[str, np.ndarray], out_dir: Path | str, basename: str = "sparams", z0: float = 50.0) -> dict[str, Path]:
     """Write JSON + Touchstone + PNG for a completed S-param table.
 
-    ``z0`` is the reference impedance recorded in the Touchstone header (use the
-    port resistance so a 73 Ω port is not mislabelled as a 50 Ω file).
+    ``z0`` is the reference impedance recorded in the Touchstone header: the
+    excited port's resolved reference (R for lumped/curve, the extracted line/
+    waveguide impedance for MSL/coax/stripline/CPW/waveguide, or a fixed value).
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1151,3 +1189,97 @@ def load_network_with_source(path: Path | str):
 def load_network_from_path(path: Path | str):
     """Load skrf Network from Touchstone or sparams.json (app export format)."""
     return load_network_with_source(path)[0]
+
+
+def smoothing_window_points(points: int, percent: float) -> int:
+    """Odd moving-average window for a percentage of the loaded points.
+
+    ``0`` (or a trace shorter than three points) disables smoothing.  The
+    percentage is capped at 50 %; an even result is widened by one point so the
+    average stays centred.
+    """
+    points = int(points)
+    try:
+        pct = float(percent)
+    except (TypeError, ValueError):
+        return 1
+    if points < 3 or pct <= 0.0 or not np.isfinite(pct):
+        return 1
+    pct = min(50.0, pct)
+    window = int(round(points * pct / 100.0))
+    if window < 3:
+        window = 3
+    if window % 2 == 0:
+        window += 1
+    if window > points:
+        window = points if points % 2 else points - 1
+    return max(1, window)
+
+
+def smooth_complex_trace(values, percent: float) -> np.ndarray:
+    """Centred moving average of a complex trace (display smoothing).
+
+    The magnitude in dB and the unwrapped phase are averaged separately.
+    Averaging the complex values directly would cancel the trace whenever the
+    phase rotates quickly across the window (delay ripple, long cables): a
+    1 % window can then drop the displayed level by tens of dB.  Keeping
+    magnitude and phase apart preserves the level and the resonance dips.
+
+    Non-finite samples stay gaps; finite neighbours across a gap are averaged
+    with the actual count, so the edges do not invent values.  Exact zeros stay
+    zero (unmeasured matrix cells).  The raw network is never modified; exports
+    keep the original S-parameters.
+    """
+    data = np.asarray(values, dtype=complex)
+    window = smoothing_window_points(data.size, percent)
+    if window <= 1 or data.size < 3:
+        return data.copy()
+    finite = np.isfinite(data)
+    if not finite.any():
+        return data.copy()
+    magnitude = np.abs(data)
+    usable = finite & (magnitude > 0.0)
+    out = np.zeros(data.shape, dtype=complex)
+    if usable.any():
+        db = np.full(data.shape, np.nan, dtype=float)
+        db[usable] = 20.0 * np.log10(magnitude[usable])
+        phase = np.full(data.shape, np.nan, dtype=float)
+        phase[usable] = np.angle(data[usable])
+        phase = _unwrap_finite_segments(phase, usable)
+        db_smoothed = _moving_average(db, window)
+        phase_smoothed = _moving_average(phase, window)
+        ok = usable & np.isfinite(db_smoothed) & np.isfinite(phase_smoothed)
+        out[ok] = np.power(10.0, db_smoothed[ok] / 20.0) * np.exp(
+            1j * phase_smoothed[ok]
+        )
+    out[~finite] = complex(np.nan, np.nan)
+    return out
+
+
+def _moving_average(values: np.ndarray, window: int) -> np.ndarray:
+    """Centred moving average that ignores non-finite samples."""
+    finite = np.isfinite(values)
+    if not finite.any():
+        return np.full(values.shape, np.nan, dtype=float)
+    kernel = np.ones(window, dtype=float)
+    sums = np.convolve(np.where(finite, values, 0.0), kernel, mode="same")
+    counts = np.convolve(finite.astype(float), kernel, mode="same")
+    out = np.full(values.shape, np.nan, dtype=float)
+    valid = counts > 0
+    out[valid] = sums[valid] / counts[valid]
+    return out
+
+
+def _unwrap_finite_segments(phase: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Unwrap phase run by run so gaps do not poison the whole trace."""
+    out = np.full(phase.shape, np.nan, dtype=float)
+    idx = np.flatnonzero(valid)
+    if idx.size == 0:
+        return out
+    breaks = np.flatnonzero(np.diff(idx) > 1)
+    starts = np.r_[0, breaks + 1]
+    ends = np.r_[breaks + 1, idx.size]
+    for start, end in zip(starts, ends):
+        segment = idx[start:end]
+        out[segment] = np.unwrap(phase[segment])
+    return out

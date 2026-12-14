@@ -15,6 +15,7 @@ import pytest
 from app.meshing.bounds import (
     NF2FF_PML_SNAP_SLACK_CELLS,
     domain_air_margin_units,
+    nf2ff_auto_fit,
     nf2ff_clearance_limits_units,
     nf2ff_pml_clearance_units,
     nf2ff_required_air_margin_units,
@@ -145,6 +146,31 @@ def test_pml_clearance_is_measured_from_the_inner_pml_line():
         lines, pml, [-13.0, -5.0, -5.0], [5.0, 5.0, 5.0]
     )
     assert clearance == pytest.approx(-1.0)
+
+
+def test_auto_fit_uses_geometry_envelope_and_margin():
+    # Two 489 mm dipole arms + 5 mm radius: x = +/-494, y/z = +/-5.
+    prims = [
+        {"kind": "box", "start": [-494.0, -5.0, -5.0], "stop": [-5.0, 5.0, 5.0]},
+        {"kind": "box", "start": [5.0, -5.0, -5.0], "stop": [494.0, 5.0, 5.0]},
+    ]
+    mesh = _mesh()
+    targets = _targets()
+    sim = SimpleNamespace(antenna_mode=False)
+    result = nf2ff_auto_fit(prims, mesh, sim, _boundary(), targets)
+    assert result is not None
+    start, stop = result
+    margin = nf2ff_fit_margin_units(mesh, sim, _boundary(), targets)
+    assert start[0] == pytest.approx(-494.0 - margin)
+    assert stop[0] == pytest.approx(494.0 + margin)
+    assert start[1] == pytest.approx(-5.0 - margin)
+    assert stop[2] == pytest.approx(5.0 + margin)
+    assert start[0] < 0.0 < stop[0]
+    assert start[1] < 0.0 < stop[1]
+
+
+def test_auto_fit_returns_none_without_geometry():
+    assert nf2ff_auto_fit([], _mesh(), SimpleNamespace(antenna_mode=False), _boundary(), _targets()) is None
 
 
 def test_box_clearance_reports_the_closest_face():

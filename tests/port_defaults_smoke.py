@@ -165,13 +165,53 @@ def main() -> int:
     assert dlg.result_port.exc_direction == "z"
     print("msl dialog axes:", dlg.result_port.prop_direction, dlg.result_port.exc_direction)
 
+    # 6b) S-param reference: Auto (openEMS) default, Feed_R and fixed value
+    assert dlg.cmb_sparam_ref.currentData() == "auto"
+    assert _form.labelForField(dlg.spn_r).text() == "Feed_R (Ω)"
+    assert _form.isRowVisible(dlg.spn_sparam_ref_z0) is False
+    _port_ref = dlg.cmb_sparam_ref.findData("port")
+    assert _port_ref >= 0
+    assert dlg.cmb_sparam_ref.itemText(_port_ref) == "Port resistance (Feed_R)"
+
+    msl_fixed = _PD2(
+        name="msl_fixed",
+        type="msl",
+        start=[-10.0, -1.0, 1.6],
+        stop=[0.0, 1.0, 0.0],
+        sparam_ref_mode="fixed",
+        sparam_ref_z0=75.0,
+    )
+    dlg_fixed = PortDialog(win, port=msl_fixed)
+    assert dlg_fixed.cmb_sparam_ref.currentData() == "fixed"
+    assert dlg_fixed.layout().isRowVisible(dlg_fixed.spn_sparam_ref_z0) is True
+    assert dlg_fixed.spn_sparam_ref_z0.value() == 75.0
+    dlg_fixed._accept()
+    assert dlg_fixed.result_port.sparam_ref_mode == "fixed"
+    assert dlg_fixed.result_port.sparam_ref_z0 == 75.0
+
+    wg = _PD2(
+        name="wg",
+        type="rect_waveguide",
+        start=[0.0, 0.0, 0.0],
+        stop=[0.0, 0.0, 1.0],
+        direction="z",
+        wg_a=10.0,
+        wg_b=5.0,
+    )
+    dlg_wg = PortDialog(win, port=wg)
+    assert dlg_wg.cmb_sparam_ref.findData("port") == -1
+    print("S-param reference field: Auto / Feed_R / fixed OK")
+
     # 7) "Active" option: dialog round-trip, list marker, quick toggle button
     off = _PD2(name="off1", start=[0, 0, 0], stop=[0, 0, 1], direction="z", active=False)
     dlg_off = PortDialog(win, port=off)
     assert dlg_off.chk_active.isChecked() is False, "dialog must show the port as inactive"
     dlg_off._accept()
     assert dlg_off.result_port.active is False, dlg_off.result_port
-    dlg_on = PortDialog(win, port=_PD2(name="on1", start=[0, 0, 0], stop=[0, 0, 1]))
+    dlg_on = PortDialog(
+        win,
+        port=_PD2(name="on1", start=[0, 0, 0], stop=[0, 0, 1], direction="z"),
+    )
     assert dlg_on.chk_active.isChecked() is True, "ports default to active"
     dlg_on._accept()
     assert dlg_on.result_port.active is True

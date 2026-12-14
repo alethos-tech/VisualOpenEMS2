@@ -241,6 +241,39 @@ def nf2ff_fit_box(
     return start, stop
 
 
+def nf2ff_auto_fit(
+    primitives: list[dict],
+    mesh: Any,
+    sim: Any,
+    boundary: Any,
+    targets: Any,
+) -> tuple[list[float], list[float]] | None:
+    """Fit the automatic NF2FF box around the geometry AABB.
+
+    Returns ``(start, stop)`` or ``None`` when no primitive carries a usable
+    bounding box.  This is the headless counterpart of the GUI's
+    "Fit NF2FF to Geometry" action and is used before every run so a freshly
+    generated project cannot keep the 2 mm model default.
+    """
+    import math
+
+    lo = [math.inf, math.inf, math.inf]
+    hi = [-math.inf, -math.inf, -math.inf]
+    found = False
+    for prim in primitives or []:
+        bbox = cartesian_primitive_bbox(prim)
+        if bbox is None:
+            continue
+        found = True
+        for i in range(3):
+            lo[i] = min(lo[i], float(bbox[0][i]))
+            hi[i] = max(hi[i], float(bbox[1][i]))
+    if not found or not all(math.isfinite(v) for v in lo + hi):
+        return None
+    margin = nf2ff_fit_margin_units(mesh, sim, boundary, targets)
+    return nf2ff_fit_box(lo, hi, margin)
+
+
 def nf2ff_box_center(start: list[float], stop: list[float]) -> list[float]:
     """Geometric centre of an NF2FF box ``(start, stop)``."""
     return [0.5 * (float(start[i]) + float(stop[i])) for i in range(3)]

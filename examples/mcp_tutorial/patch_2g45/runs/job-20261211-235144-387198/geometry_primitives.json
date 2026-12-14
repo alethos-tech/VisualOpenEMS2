@@ -1,0 +1,52 @@
+[
+  {
+    "kind": "box",
+    "name": "ground",
+    "material": "copper",
+    "priority": 90,
+    "start": [
+      -30.0,
+      -30.0,
+      -0.25
+    ],
+    "stop": [
+      30.0,
+      30.0,
+      0.0
+    ],
+    "edges2grid": "xy"
+  },
+  {
+    "kind": "box",
+    "name": "substrate",
+    "material": "substrate",
+    "priority": 10,
+    "start": [
+      -30.0,
+      -30.0,
+      0
+    ],
+    "stop": [
+      30.0,
+      30.0,
+      1.6
+    ]
+  },
+  {
+    "kind": "box",
+    "name": "patch",
+    "material": "copper",
+    "priority": 100,
+    "start": [
+      -19.0,
+      -14.5,
+      1.6
+    ],
+    "stop": [
+      19.0,
+      14.5,
+      1.6
+    ],
+    "edges2grid": "xy"
+  }
+]

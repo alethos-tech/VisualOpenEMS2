@@ -11,6 +11,7 @@ the legacy named fields stay for project-file compatibility.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -132,8 +133,11 @@ class PortSpec:
     label: str
     method: str | None
     extended: bool = False
-    #: "resistance" = S-params referenced to the port R/Feed_R; "extracted" =
-    #: openEMS' line/waveguide Z_ref; "none" = unsupported type.
+    #: Default ("auto") S-param reference: "resistance" = port R/Feed_R
+    #: (lumped/curve); "extracted" = openEMS' own Z_ref (MSL/coaxial/
+    #: stripline/CPW line impedance, analytic waveguide impedance);
+    #: "none" = no S-parameter port.
+    #: A PortDef may override it with ``sparam_ref_mode``.
     reference: Literal["resistance", "extracted", "none"] = "extracted"
     validate: Validator = _no_error
     axes: AxisResolver | None = None
@@ -183,18 +187,20 @@ PORT_SPECS: dict[str, PortSpec] = {
         kind="msl",
         label="MSL",
         method="AddMSLPort",
-        reference="resistance",
+        reference="extracted",
         axes=_msl_axes,
         show_resistance=True,
         show_direction=False,
+        direction_label="Direction (unused for MSL)",
         show_dir_fields=True,
         prop_label="MSL line direction",
         exc_label="MSL substrate direction",
         hint=(
             "MSL: <b>line direction</b> runs along the trace; "
             "<b>substrate direction</b> goes through the substrate "
-            "(normally Z). The port terminates the line with its "
-            "resistance (Feed_R, normally 50 Ω)."
+            "(normally Z). The resistance terminates the line (Feed_R, "
+            "normally 50 Ω). S-parameters use the line impedance openEMS "
+            "extracts unless <i>S-param reference</i> overrides it."
         ),
         direction_tip="MSL uses the line and substrate directions below.",
     ),
@@ -382,6 +388,43 @@ def port_axes(port: Any, start: Any = None, stop: Any = None) -> tuple[str, ...]
 def reference_mode(kind: Any) -> str:
     spec = PORT_SPECS.get(str(kind or "").strip().lower())
     return spec.reference if spec is not None else "none"
+
+
+def resolved_reference(port: Any) -> tuple[str, float]:
+    """Return ``(mode, value)`` for a port's S-parameter reference.
+
+    ``mode`` is ``"resistance"`` (value = R / Feed_R), ``"fixed"`` (value =
+    ``sparam_ref_z0``), ``"extracted"`` (openEMS' own line/waveguide ``Z_ref``;
+    value unused) or ``"none"``.  ``auto`` follows the port type's openEMS
+    default; ``port`` only applies to types with a resistance field, and
+    ``fixed`` renormalises to ``sparam_ref_z0``.
+    """
+    kind = str(getattr(port, "type", "") or "").strip().lower()
+    spec = PORT_SPECS.get(kind)
+    auto = spec.reference if spec is not None else "none"
+    if auto == "none":
+        return ("none", 0.0)
+    choice = str(getattr(port, "sparam_ref_mode", "auto") or "auto").strip().lower()
+    if choice == "fixed":
+        try:
+            z0 = float(getattr(port, "sparam_ref_z0", 50.0) or 50.0)
+        except (TypeError, ValueError):
+            z0 = 50.0
+        if not math.isfinite(z0) or z0 <= 0.0:
+            z0 = 50.0
+        return ("fixed", z0)
+    has_resistance = kind in ("lumped", "msl", "curve")
+    if auto == "resistance" or (
+        has_resistance and choice in ("port", "resistance")
+    ):
+        try:
+            resistance = float(getattr(port, "resistance", 50.0) or 50.0)
+        except (TypeError, ValueError):
+            resistance = 50.0
+        if not math.isfinite(resistance) or resistance <= 0.0:
+            resistance = 50.0
+        return ("resistance", resistance)
+    return (auto, 0.0)
 
 
 def is_extended(kind: Any) -> bool:

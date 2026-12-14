@@ -13,7 +13,9 @@ The bundle contains the GUI (PySide6, matplotlib, numpy, scipy, h5py,
 CSXCAD/openEMS bindings, easyMesh) plus *source* copies of app/, examples/
 and third_party/easyMesh4openEMS/ — the generated project_run.py and the
 external simulation Python import app.* from the bundled source dir while the
-GUI runs (see app/paths.py).
+GUI runs (see app/paths.py). The optional AI add-on (app/ai, its UI dialogs and
+PyMuPDF/pypdf) is deliberately excluded; build_ai_addon.py packages it
+separately.
 
 Documentation, tutorials and FFmpeg are **not** bundled.  They are separate
 downloads next to the EXE (Help menu) / a system installation
@@ -33,6 +35,7 @@ defaults to the repository work/ folder (changeable in Settings).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -41,6 +44,26 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build" / "pyi"
 SPEC = BUILD / "VisualopenEMS.spec"
+
+#: Optional AI add-on files are not part of the base EXE.  They are packaged by
+#: build_ai_addon.py into VisualopenEMS_AI_v<version>.zip.
+_AI_APP_FILES = (
+    "ai",
+    "ui/ai_panel.py",
+    "ui/ai_settings_dialog.py",
+    "ui/project_generator.py",
+    "ui/project_patch_dialog.py",
+)
+_AI_EXCLUDES = (
+    "app.ai",
+    "app.ui.ai_panel",
+    "app.ui.ai_settings_dialog",
+    "app.ui.project_generator",
+    "app.ui.project_patch_dialog",
+    "fitz",
+    "pymupdf",
+    "pypdf",
+)
 
 # The WinPython environment contains the full scientific/AI stack; the GUI only
 # needs PySide6 + numpy/scipy/pandas/matplotlib/h5py/skrf/CSXCAD/VTK. Without
@@ -83,6 +106,8 @@ EXCLUDES = [
     # None of them is imported by the app or by its runtime dependencies.
     "django", "astropy", "sympy", "sqlalchemy", "networkx",
     "pytest", "_pytest", "hypothesis",
+    # optional AI add-on: never bundle the model/backend/PDF stack in the base
+    *_AI_EXCLUDES,
 ]
 
 # Destination prefixes (forward slashes) removed from the bundle.
@@ -93,10 +118,8 @@ DROP = [
     "PySide6/Qt6QmlMeta.dll",
     "PySide6/Qt6QmlWorkerScript.dll",
     "PySide6/Qt6Pdf.dll",
-    "PySide6/Qt6Network.dll",
-    "PySide6/QtNetwork.pyd",
-    "PySide6/plugins/tls/",
-    "PySide6/plugins/networkinformation/",
+    # QtNetwork is required by the live GUI bridge (QTcpServer).
+    # Keep Qt6Network.dll and QtNetwork.pyd.
     "PySide6/plugins/platforms/qdirect2d.dll",
     "PySide6/Qt6VirtualKeyboard.dll",
     "PySide6/plugins/platforminputcontexts/",
@@ -105,7 +128,50 @@ DROP = [
 ]
 
 
+def _stage_base_app() -> Path:
+    """Copy app/ for the bundled source tree without the AI add-on files."""
+    target = BUILD / "app_base"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(
+        ROOT / "app",
+        target,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    for relative in _AI_APP_FILES:
+        path = target / relative
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    return target
+
+
+def _example_datas() -> list[tuple[str, str]]:
+    """Example files for the bundle, without generated/tutorial run output.
+
+    ``examples/mcp_tutorial/patch_2g45_gui`` is created by the GUI tutorial
+    and git-ignored; it can contain local paths and solver output and must not
+    end up in a release EXE.
+    """
+    base = ROOT / "examples"
+    skip = ("mcp_tutorial", "patch_2g45_gui")
+    entries: list[tuple[str, str]] = []
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(base)
+        if relative.parts[:2] == skip:
+            continue
+        if "__pycache__" in relative.parts or relative.suffix == ".pyc":
+            continue
+        entries.append((str(path), (Path("examples") / relative.parent).as_posix()))
+    return entries
+
+
 def _write_spec() -> Path:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    app_base = _stage_base_app()
     drop = list(DROP)
     if os.environ.get("OPENEMS_KEEP_OPENGL_SW", "") not in ("1", "true", "yes"):
         drop.append("PySide6/opengl32sw.dll")
@@ -113,10 +179,10 @@ def _write_spec() -> Path:
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 datas = [
-    (r"{ROOT / 'app'}", "app"),
+    (r"{app_base}", "app"),
     (r"{ROOT / 'assets'}", "assets"),
     (r"{ROOT / 'third_party' / 'easyMesh4openEMS'}", "third_party/easyMesh4openEMS"),
-    (r"{ROOT / 'examples'}", "examples"),
+    *{_example_datas()!r},
 ]
 binaries = []
 hiddenimports = [
@@ -127,21 +193,7 @@ hiddenimports = [
     "PIL",
     "PIL.Image",
     "PIL.GifImagePlugin",
-    "app.ai.backend",
-    "app.ai.context",
-    "app.ai.diagnosis",
-    "app.ai.fixes",
-    "app.ai.generation",
-    "app.ai.knowledge",
-    "app.ai.preflight",
-    "app.ai.project_patch",
-    "app.ai.templates",
-    "app.ai.worker",
     "app.project_templates",
-    "app.ui.ai_panel",
-    "app.ui.ai_settings_dialog",
-    "app.ui.project_generator",
-    "app.ui.project_patch_dialog",
     "app.ui.project_template_dialogs",
 ]
 binaries += collect_dynamic_libs("CSXCAD")
@@ -156,9 +208,6 @@ hiddenimports += collect_submodules("gerbonara")
 # MP4 export uses the system FFmpeg: keep the imageio-ffmpeg Python module but
 # not its packaged binary (see DROP and app.paths.find_system_ffmpeg).
 hiddenimports += collect_submodules("imageio_ffmpeg")
-# Optional AI assistant: the backend imports the Anthropic SDK lazily, so
-# collect it explicitly (an empty list when it is not installed).
-hiddenimports += collect_submodules("anthropic")
 
 a = Analysis(
     [r"{ROOT / 'main.py'}"],

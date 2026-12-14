@@ -1,0 +1,182 @@
+{
+  "created": "2026-12-11T22:56:51+00:00",
+  "exit_code": 0,
+  "files": [
+    {
+      "mtime": 1797029624.935243,
+      "path": "csx.xml",
+      "size": 10951
+    },
+    {
+      "mtime": 1797029806.5987277,
+      "path": "fields/Et_substrate_slice.png",
+      "size": 23311
+    },
+    {
+      "mtime": 1797029504.4166665,
+      "path": "geometry_primitives.json",
+      "size": 731
+    },
+    {
+      "mtime": 1797029810.8282204,
+      "path": "nf2ff/nf2ff.json",
+      "size": 5836
+    },
+    {
+      "mtime": 1797029810.8272507,
+      "path": "nf2ff/nf2ff_data.npz",
+      "size": 333942
+    },
+    {
+      "mtime": 1797029810.7846854,
+      "path": "nf2ff/nf2ff_result.h5",
+      "size": 684772
+    },
+    {
+      "mtime": 1797029810.7976472,
+      "path": "nf2ff/nf2ff_result.meta.json",
+      "size": 1356
+    },
+    {
+      "mtime": 1797029811.5476067,
+      "path": "nf2ff/nf2ff_summary.png",
+      "size": 142501
+    },
+    {
+      "mtime": 1797029504.419168,
+      "path": "project_copy.json",
+      "size": 8354
+    },
+    {
+      "mtime": 1797029504.420165,
+      "path": "project_run.py",
+      "size": 62689
+    },
+    {
+      "mtime": 1797029811.8951266,
+      "path": "report.json",
+      "size": 3739
+    },
+    {
+      "mtime": 1797029811.8957858,
+      "path": "report.txt",
+      "size": 1257
+    },
+    {
+      "mtime": 1797029811.8741813,
+      "path": "sim_log.txt",
+      "size": 20767
+    },
+    {
+      "mtime": 1797029625.2290382,
+      "path": "simulation/et",
+      "size": 7733
+    },
+    {
+      "mtime": 1797029626.992055,
+      "path": "simulation/Et_substrate.h5",
+      "size": 89024
+    },
+    {
+      "mtime": 1797029625.2310326,
+      "path": "simulation/ht",
+      "size": 7731
+    },
+    {
+      "mtime": 1797029626.2880611,
+      "path": "simulation/nf2ff_E_0.h5",
+      "size": 52184
+    },
+    {
+      "mtime": 1797029626.3027906,
+      "path": "simulation/nf2ff_E_1.h5",
+      "size": 52184
+    },
+    {
+      "mtime": 1797029626.3169208,
+      "path": "simulation/nf2ff_E_2.h5",
+      "size": 66800
+    },
+    {
+      "mtime": 1797029626.3328831,
+      "path": "simulation/nf2ff_E_3.h5",
+      "size": 66800
+    },
+    {
+      "mtime": 1797029626.3509686,
+      "path": "simulation/nf2ff_E_4.h5",
+      "size": 124400
+    },
+    {
+      "mtime": 1797029626.3659048,
+      "path": "simulation/nf2ff_E_5.h5",
+      "size": 124400
+    },
+    {
+      "mtime": 1797029626.380579,
+      "path": "simulation/nf2ff_H_0.h5",
+      "size": 52184
+    },
+    {
+      "mtime": 1797029626.3935409,
+      "path": "simulation/nf2ff_H_1.h5",
+      "size": 52184
+    },
+    {
+      "mtime": 1797029626.4075208,
+      "path": "simulation/nf2ff_H_2.h5",
+      "size": 66800
+    },
+    {
+      "mtime": 1797029626.4190297,
+      "path": "simulation/nf2ff_H_3.h5",
+      "size": 66800
+    },
+    {
+      "mtime": 1797029626.4329786,
+      "path": "simulation/nf2ff_H_4.h5",
+      "size": 124400
+    },
+    {
+      "mtime": 1797029626.4499333,
+      "path": "simulation/nf2ff_H_5.h5",
+      "size": 124400
+    },
+    {
+      "mtime": 1797029626.2731025,
+      "path": "simulation/port_it_1",
+      "size": 279
+    },
+    {
+      "mtime": 1797029626.2731025,
+      "path": "simulation/port_ut_1",
+      "size": 245
+    },
+    {
+      "mtime": 1797029627.0129986,
+      "path": "sparams/sparams.json",
+      "size": 28744
+    },
+    {
+      "mtime": 1797029806.3694773,
+      "path": "sparams/sparams.png",
+      "size": 32660
+    },
+    {
+      "mtime": 1797029806.1594067,
+      "path": "sparams/sparams.s1p",
+      "size": 11386
+    }
+  ],
+  "kind": "run",
+  "label": "MCP tutorial quick run",
+  "layout_version": 1,
+  "mcp_job_id": "job-20261211-235144-387198",
+  "project_id": "e4f44986499a4dfcbaa9f356a9d892c8",
+  "project_name": "patch_2g45",
+  "project_revision": "sha256:bad7121ce9bf0c38",
+  "run_id": "job-20261211-235144-387198",
+  "run_kind": "single",
+  "source": "C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\staging\\run-20261211-225144-af5e75",
+  "status": "complete"
+}

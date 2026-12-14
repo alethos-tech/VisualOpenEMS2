@@ -107,7 +107,7 @@ Interpreter überschreiben.
 `Mesh` (`Build CSX + Mesh + Validate` = **Strg+M**), `Simulation` (`Run Simulation` = **Ctrl+R**, Script,
 S-Params Viewer, Antenna Pattern Viewer / Pop-out Antenna Graph),
 `View` (Tabs, Log Panel = **Ctrl+L**, Project / Geometry Panel = **Ctrl+B**),
-`Tools` (Settings…),
+`Settings` (General Settings…, Simulation engine…, Viewer settings → Field Viewer / 3D Design / 3D Antenna Pattern / Mesh-Viewer, MCP),
 `Help` (Help = **F1**, **Documentation & tutorials…** lädt die separaten
 Doku-/Tutorial-ZIPs SHA-256-geprüft neben die EXE, ANLEITUNG, README, About).
 
@@ -136,7 +136,8 @@ liegt auf der Statuszeile ganz unten.
 New Project, Projekt öffnen und Geometrie-Importe setzen die Statuszeile
 zurück: alte Fortschrittsbalken, Laufzeit/ETA und Meldungen verschwinden.
 
-**Settings…** (einmalig):
+**Settings → General Settings…** (einmalig; der frühere Menüpunkt hieß nur
+*Settings…*):
 
 | Feld | Wert |
 |------|------|
@@ -145,6 +146,24 @@ zurück: alte Fortschrittsbalken, Laufzeit/ETA und Meldungen verschwinden.
 | Simulation Python | `c:\Python\WPy64-31150\python-3.11.5.amd64\python.exe` |
 | openEMS root | `c:\openEMS` |
 | Work dir | `C:\Users\istra\Documents\claude_ps\VisualOpenEMS\work` |
+
+**MCP (KI-Steuerung, standardmäßig aus).** Der Settings-Dialog enthält die
+Gruppe *MCP (AI control)*:
+
+- *Enable MCP server and GUI control* ist der Master-Schalter und **standardmäßig
+  aus**. Erst dann darf `python -m app.mcp` starten und ein lokaler MCP-Client
+  Projekte lesen/schreiben; Solver-Läufe verlangen weiterhin `confirm=true`.
+- *Allow MCP clients to control this running window (live bridge)* erlaubt
+  zusätzlich die Steuerung dieses Fensters. Die Bridge lauscht nur auf
+  `127.0.0.1` und nutzt ein Zufallstoken; ohne Master-Schalter bleibt sie aus.
+- Ist die Bridge aktiv, erscheint unten rechts ein rotes **MCP ACTIVE**-Badge,
+  zusätzlich `[MCP ACTIVE]` im Fenstertitel und *MCP: ACTIVE* im
+  Settings-Menü. Ist nur der Master-Schalter an, zeigt das Badge orange
+  **MCP ENABLED (no GUI bridge)**. Ein Klick auf den Menüeintrag öffnet den
+  Dialog zum Abschalten.
+- Änderungen greifen sofort beim Speichern. `tools\visualopenems_mcp.bat`
+  startet ohne `--force` nicht, solange MCP ausgeschaltet ist; `--force` ist
+  nur für Entwicklung und die mitgelieferten Tutorials gedacht.
 
 > **Linux:** Die Pfade oben sind Windows-Beispiele. Unter Linux liegen die
 > Programme z. B. in `.venv/bin/python`, `/usr/bin/FreeCADCmd` und
@@ -166,7 +185,7 @@ Simulation-Python** und kann daher 0.37 nutzen.
 
 **Einrichten:** openEMS 0.37.0 und CSXCAD 0.7.0 in ein eigenes
 Python-3.13-venv installieren (Windows-Wheels: cp313), dann
-**Tools → Settings… → Paths**:
+**Settings → General Settings… → Paths**:
 
 | Feld | Wert |
 |---|---|
@@ -390,6 +409,17 @@ zwei Tabs:
 |-----|--------|
 | **Simulation-Parameter** | Computed (read-only), Excitation & convergence (End criteria, NrTS), Boundary conditions ×6 + PML, **All sides equal** (PEC/PMC/MUR/PML + Apply to all six), Air margin, Mesh-Overrides, Patch-Geometrie |
 | **NF2FF-Parameter** | Enable far-field (NF2FF), **Evaluation frequencies** (Mode: *Auto (S11 minimum)* / *N points (mesh range)* / *Frequency list*), θ/φ-Steps, Fit/Edit NF2FF-Box |
+
+**Pre-run checks (Vor dem Start).** Die Option *Pre-run checks* im Tab
+Simulation-Parameter steuert, was vor jedem Run passiert: *Ask before
+starting* (Dialog), *Abort on problems* (Lauf ablehnen), *Warn in log and
+continue* (nur protokollieren) oder *Ignore*. Geprüft werden zu wenige
+Timesteps, weniger als drei Exzitationsperioden, eine NF2FF-Box im reaktiven
+Nahfeld und ein NF2FF-Zentrum außerhalb der Boxenmitte. Der Dialog bietet
+*Continue anyway*, *Apply fixes and continue* (setzt NrTS auf den
+Empfehlungswert und zentriert die NF2FF-Box) und *Abort*. Eine zu geringe
+NF2FF-Distanz erfordert einen größeren Luftrand oder den Antenna-Modus mit
+anschließendem Build Mesh; sie wird gemeldet, nicht still geändert.
 
 **Evaluation frequencies** (NF2FF-Tab) legen fest, an wie vielen Frequenzen
 das Fernfeld nachgerechnet wird:
@@ -649,12 +679,31 @@ Ausführliche Beschreibung: **F1 → „Waveguide Port Gaps"** (auch Help →
 > rohe `start and stop may not be identical in excitation direction`-Exception
 > zu zeigen.
 
+**S-param-Bezug.** Jeder Port hat im Dialog das Feld **S-param reference**:
+
+- **Auto** (Standard) — openEMS' eigener Bezug: Bei `lumped` und `curve` ist
+  das die Port-Resistanz; bei `msl`, `coaxial`, `stripline` und `cpw` die aus
+  der Geometrie extrahierte Leitungsimpedanz, bei Wellenleiterports die
+  analytische Wellenimpedanz (`CalcPort` ohne `ref_impedance`).
+- **Port resistance** — erzwingt R bzw. `Feed_R` als Bezug.
+- **Fixed value** — normiert auf den eingetragenen Wert, z. B. 50 Ω.
+
+Intern rufen **Port resistance** und **Fixed value**
+`CalcPort(ref_impedance=...)` auf; **Auto** lässt das Argument weg, damit
+openEMS seine eigene `Z_ref` behält. Der Touchstone-Header (`z0`) und
+`sparams.json` übernehmen den Bezug des angeregten Ports. Wenn mehrere Ports
+unterschiedliche Bezüge haben, für eine gemeinsame Touchstone-Datei auf allen
+Ports **Fixed value** wählen.
+
 **MSL-Ports (Mikrostreifenleitung).** Typ `msl` statt `lumped` wählen. Die
 **Linienrichtung** läuft entlang der Leiterbahn, die **Substratrichtung**
 geht durch das Substrat (normalerweise `z`). Ein MSL-Port ist eine Meßebene
 und kein Abschluss: Er schließt die Leitung mit seiner Resistanz ab
-(`Feed_R`, normalerweise 50 Ω), und die S-Parameter werden auf diese
-Resistanz bezogen. Ohne diesen Abschluss endet die Leitung offen im
+(`Feed_R`, normalerweise 50 Ω). Die S-Parameter werden standardmäßig auf die
+von openEMS extrahierte Leitungsimpedanz bezogen, nicht auf `Feed_R` — das
+entspricht dem openEMS-`CalcPort`-Standard. Über **S-param reference** lässt
+sich pro Port stattdessen *Port resistance* (`Feed_R`) oder ein fester Wert
+(z. B. 50 Ω) wählen. Ohne diesen Abschluss endet die Leitung offen im
 Freiraum; fast die gesamte Welle wird reflektiert, und S11/S21 werden
 unphysikalisch (S11 ≈ 0 dB).
 
@@ -667,8 +716,9 @@ unphysikalisch (S11 ≈ 0 dB).
 Dielektrikumsmaterial werden im Dialog gewählt; leeres Dielektrikum bedeutet
 Luft. Der Port erzeugt Innenleiter, Außenleiter und Dielektrikum **selbst** —
 diese Geometrie nicht zusätzlich als Primitive zeichnen. Die S-Parameter
-werden auf die aus der Geometrie extrahierte Leitungsimpedanz bezogen, nicht
-auf einen festen 50-Ω-Wert. Das Mesh sollte `r_i`, `r_o` und `r_os` auflösen
+werden im Auto-Modus auf die aus der Geometrie extrahierte Leitungsimpedanz
+bezogen, nicht auf einen festen 50-Ω-Wert; **S-param reference** kann das pro
+Port überschreiben. Das Mesh sollte `r_i`, `r_o` und `r_os` auflösen
 — die Port-Ausrichtung legt dafür automatisch Gitterlinien an; bei sehr
 grober Auflösung trotzdem `min_cellsize` prüfen. Koaxialports benötigen
 openEMS 0.37; mit 0.36 blockiert der Run mit einer klaren Meldung.
@@ -683,7 +733,8 @@ Schlitze; die Normale muss in Start/Stop null sein (`CPW gap` = Schlitzbreite).
 Beide Ports erzeugen nur den Mittelleiter — Ground-Ebenen bzw. Substrat
 zeichnet man wie in der realen Struktur selbst. Der **Curve-Port** ist ein
 1-D-Port auf einer Mesh-Kante; seine Richtung folgt aus Start/Stop, die
-Resistanz ist die Referenz. Alle drei benötigen openEMS 0.37.
+Resistanz ist der Auto-Bezug (über **S-param reference** änderbar). Alle drei
+benötigen openEMS 0.37.
 
 **Alternativ (FreeCAD):** Ports als `PORT_*`-Punkte im FCStd markieren — dann erscheinen sie beim Import automatisch.  
 → **[docs/FREECAD_PORTS_DE.md](FREECAD_PORTS_DE.md)**
@@ -821,8 +872,21 @@ Dialogen erreichbar.
 
 ### 5.9 KI-Fehlerassistent
 
-Der KI-Assistent ist ein rechtes Dock (**AI → AI Assistant**, `Ctrl+Shift+A`)
-und arbeitet in zwei Stufen:
+**Optionales Add-on.** Ab 0.16.0 sind KI-Chat, Projektgenerierung und der
+PDF-Datenblattleser nicht mehr in der Basis-EXE enthalten. Installation über
+**AI → Install AI add-on…** mit `VisualopenEMS_AI_v<Version>.zip`; das Add-on
+landet in `plugins\ai` neben der EXE. Ohne Add-on gibt es keinen AI-Dock, keinen
+OpenCode-Aufruf, keinen lokalen Wissensindex und keine PDF-Bibliotheken.
+Entfernen: VisualopenEMS schließen und `plugins\ai` löschen. Details:
+`docs/AI_ADDON_DE.md`.
+
+Mit installiertem Add-on ist der KI-Assistent ein rechtes Dock
+(**AI → AI Assistant**, `Ctrl+Shift+A`). Das Dock startet mit 420 px (Minimum
+400 px); reicht die Höhe nicht für alle Zeilen, scrollt der Inhalt vertikal. In
+der Kopfzeile stehen Symbolknöpfe für AI-Einstellungen und Hilfe (Tooltip).
+Diagnose und Chat nutzen eine 10-pt-Schrift; der leere Bereich „Suggested
+fixes“ wird ausgeblendet, bis es tatsächlich einen Fix gibt. Der Assistent
+arbeitet in zwei Stufen:
 
 1. **Deterministische Diagnose** – funktioniert immer und ohne Netzwerk. Sie
    liest den `RunReport` des letzten Laufs, die Projektübersicht und die
@@ -830,24 +894,16 @@ und arbeitet in zwei Stufen:
    Exit-Code, fehlende S-Parameter, `max_timesteps`, Energie-Endkriterium,
    Passivität, kein aktiver/erregter Port, Zielfrequenz außerhalb des Sweeps,
    NF2FF-Flags.
-2. **Claude-Erklärung** – optional und standardmäßig aus (Provider **Offline
-   only**). Zum Einschalten in **AI → AI settings…** **Claude (Anthropic API)**
-   wählen. Nötig sind das Anthropic-Python-SDK (`pip install anthropic`) und
-   eine Anmeldung per `ant auth login` (Anthropic Console) oder über die
-   Umgebungsvariable `ANTHROPIC_API_KEY`; VisualopenEMS speichert keinen
-   API-Key. Der Prompt wird nur nach **Explain last run** oder **Send** als eine
-   Anfrage an die Anthropic-API gesendet. Claude erhält keine Tools und kann
-   daher keine Dateien lesen, keine Befehle ausführen und nichts auf diesem
-   Rechner erreichen. Folgefragen senden die früheren Nachrichten des Gesprächs
-   erneut mit; der Verlauf liegt nur im Arbeitsspeicher. **Clear** im Dock oder
-   ein neues Projekt beginnt ein neues Gespräch. **Test Claude** in den
-   Einstellungen prüft SDK und Anmeldung, indem es nur die Metadaten des
-   Modells liest; Prompt oder Projektdaten werden dabei nicht gesendet.
+2. **OpenCode-Erklärung** – optional. Der lokale `opencode`-Befehl nutzt die
+   vorhandene OpenCode-Anmeldung/Subscription; VisualopenEMS speichert keinen
+   API-Key. Der Prompt wird nur nach **Explain last run** oder **Send** gesendet.
+   OpenCode läuft in einem neutralen temporären Ordner mit einem pro Anfrage
+   angelegten Agenten `visualopenems`, der alle Werkzeuge verweigert; er kann
+   also keine Dateien lesen/schreiben und keine Shell-Befehle ausführen.
 
-**Was gesendet wird (nur im Claude-Modus):** Projektübersicht (kein vollständiges JSON), der
+**Was gesendet wird:** Projektübersicht (kein vollständiges JSON), der
 RunReport, gefilterte Logzeilen, optional ein Auszug aus `project_run.py` und
-die besten passenden lokalen OpenEMS-/CSXCAD-Dokumentationsauszüge; das alles
-geht an Anthropic. Über
+die besten passenden lokalen OpenEMS-/CSXCAD-Dokumentationsauszüge. Über
 **What the AI sees…** lässt sich der exakte Prompt vor dem Senden anzeigen.
 Pfade unter dem Benutzerprofil und offensichtliche Tokens werden redigiert.
 
@@ -876,16 +932,15 @@ change** stellt den Snapshot vor der letzten Änderung wieder her.
 erfinden. Er ist eine priorisierte Checkliste, kein Ersatz für RunReport und
 Solver-Log. Lokales Wissen ist lexikalisch, nicht semantisch; konkrete Begriffe
 wie `PML`, `NF2FF`, `AddLumpedPort` oder `end_criteria` liefern die besten
-Treffer. PDF/DOCX/Bilder werden nicht indiziert. Fehlt das Paket `anthropic`,
-fehlt die Anmeldung, läuft die Anfrage in den Timeout oder lehnt Claude sie ab,
-bleibt die deterministische Diagnose verfügbar. Einstellungen:
-**AI → AI settings…** (Provider, Modell, Timeout, Logzeilen, Sprache,
-Skript-Auszug, lokales Wissen, Budget, Zusatzordner). Ein leeres Modellfeld
-bedeutet `claude-opus-5-5`; alternativ lässt sich eine andere Claude-Modell-ID
-wie `claude-sonnet-5-5` eintragen. Eine alte Provider-Einstellung `opencode`
-wird als offline geladen.
+Treffer. PDF/DOCX/Bilder werden nicht indiziert. Bei fehlendem OpenCode,
+fehlender Anmeldung oder Timeout bleibt die deterministische Diagnose verfügbar.
+Einstellungen: **AI → AI settings…** (Provider, Modell, Timeout, Logzeilen,
+Sprache, Skript-Auszug, lokales Wissen, Budget, Zusatzordner).
 
 ### 5.10 Projektgenerierung und KI-Projektänderungen
+
+Die folgenden Funktionen benötigen das optionale AI-Add-on (siehe 5.9); ohne
+Add-on enthält das AI-Menü nur **Install AI add-on…** und die Hilfe.
 
 **AI → Generate project…** erzeugt ein neues Projekt aus einer validierten
 Vorlage:
@@ -898,6 +953,9 @@ Vorlage:
 * GPS-L1-Patch
 * WR62-Wellenleiter
 
+Der Dialog startet kompakt (700 × 600); sein Inhalt scrollt bei Bedarf vertikal,
+während Statuszeile und **Preview / Create / Help / Cancel** sichtbar bleiben.
+
 Jede Vorlage zeigt nur ihre relevanten Parameter (Frequenz, Substrat, Maße,
 Ports). Die Werte sind **Startwerte**, keine Garantie für das Ziel. Die
 Geometrie wird als normale Projekt-Primitives angelegt und ist danach wie
@@ -905,7 +963,7 @@ gewohnt editierbar. Mit **Preview / preflight** wird das Kandidatenprojekt
 gebaut und strukturell geprüft; **Create project** ist nur ohne Preflight-Fehler
 aktiv. Warnungen sind erlaubt.
 
-**AI suggest** beschreibt die Anforderung in natürlicher Sprache. Claude
+**AI suggest** beschreibt die Anforderung in natürlicher Sprache. OpenCode
 bekommt den Template-Katalog und das Parameterschema und muss genau ein
 JSON-Objekt liefern:
 
@@ -916,6 +974,45 @@ JSON-Objekt liefern:
 Ungültige Templates, unbekannte Parameter oder kaputte Werte werden abgelehnt; mit **What AI sees** lässt sich der Prompt vorher anzeigen. Das Formular wird nur bei einer gültigen Antwort gefüllt. Danach prüfst du die
 Werte und startest selbst die Vorschau. Im Offline-Modus bleibt das manuelle
 Formular verfügbar.
+
+**AI → Generate from prompt / datasheet…** (auch der Knopf im AI-Assistant-Dock)
+erzeugt ein **komplettes Projekt aus einer Beschreibung und/oder einem
+Datenblatt/Bild**. Der Dialog hat ein Prompt-Feld und eine optionale Dateiauswahl:
+
+Der Dialog startet kompakt (760 × 640; Editiermodus 720 × 600). Eingabe- und
+Ergebnisbereich scrollen bei Bedarf vertikal; Statuszeile und Aktionsknöpfe
+bleiben sichtbar.
+
+* **Prompt:** z. B. „2,45-GHz-Patch auf FR4, 1,6 mm, 50 Ohm, S11 unter −10 dB
+  von 2,4–2,5 GHz“. OpenCode liefert einen strukturierten Projekt-Patch mit
+  Materialien, Primitives, Ports, Mesh-, Boundary- und Solver-Einstellungen.
+* **Datenblatt/Bild:** PDF, PNG, JPG, BMP, TIFF oder WebP bis 25 MB. PDF-Text
+  wird lokal mit PyMuPDF/pypdf extrahiert und in den Prompt übernommen; die
+  Datei wird zusätzlich per `--file` an OpenCode angehängt. Bilder werden
+  unverändert angehängt und brauchen ein **vision-fähiges Modell**; sonst die
+  relevanten Maße in den Prompt schreiben.
+* Der Prompt startet von einem leeren Projekt. Der AI-Patch muss alle
+  Materialien, Primitives und mindestens einen aktiven Port anlegen, mm und Hz
+  verwenden und fehlende/unklare Maße unter „assumptions“ nennen.
+* Der Patch wird auf eine Kopie angewendet und durch den Preflight geprüft;
+  der Dialog zeigt Operations-Diff, Annahmen und Preflight. **Create project**
+  ist nur ohne Fehler aktiv. Das neue Projekt ist ungespeichert; danach
+  **File → Save As**.
+* Kann OpenCode nicht antworten (aufgebrauchtes Gratis-Kontingent, fehlende
+  Anmeldung oder fehlender Befehl), zeigt der Vorschaubereich den Grund und
+  einen nächsten Schritt; es wird nichts übernommen.
+* Ein vollständiger Vorschlag kann einige Minuten dauern; die Projektgenerierung
+  wartet mindestens 300 s, bevor sie einen Timeout meldet.
+* Antwortet das Modell statt mit einem freien Patch mit einer der validierten
+  Vorlagen, nutzt der Dialog den Template-Fallback und zeigt dessen
+  Zusammenfassung/Preflight.
+* **What AI sees** zeigt den exakten Prompt inklusive extrahiertem
+  Datenblatttext und Dateinamen. PDF-Text wird lokal gelesen; die angehängte
+  Datei geht an den konfigurierten OpenCode-Provider. Keine Datei wird vom
+  Assistenten geschrieben oder ausgeführt.
+* Beispiel WR-62: Datenblatt-PDF mit `a = 15.7988 mm`, `b = 7.8994 mm`
+  anhängen, Prompt „WR62, 10 GHz, TE10, 100 mm“ ergänzen; der Preflight prüft
+  u. a. die Wellenleiter-Portmaße (`wg_a`, `wg_b`).
 
 **AI → Edit project with AI…** fragt nach einer Änderung und erwartet einen
 strukturierten Projekt-Patch, keinen freien Python-Code:
@@ -939,6 +1036,8 @@ Der Preflight prüft u. a.:
 * doppelte/fehlende Namen von Primitives, Ports und Materialien
 * Primitives/Ports gegen die geschätzte FDTD-Domain
 * Portgeometrie, Porttyp und Metallkontakt (Warnung)
+* Wellenleiter-Portmaße für KI-Projekte (`wg_a`/`wg_b` bei Rechteck,
+  `wg_radius` bei Rund, Radienreihenfolge bei Koaxial)
 * aktiven/erregten Port
 * Start-/Ziel-/Stopfrequenz, Mesh-Zellen und Timestep-Budget
 * Dump-/NF2FF-Ausdrücke
@@ -987,13 +1086,12 @@ Die ausführliche Implementierungsdokumentation steht in
 **[AI_IMPLEMENTATION_DE.md](AI_IMPLEMENTATION_DE.md)** (englische Fassung:
 [AI_IMPLEMENTATION_EN.md](AI_IMPLEMENTATION_EN.md)). Sie beschreibt:
 
-* Architektur und Datenfluss von Diagnose, Claude-Backend, Prompt-Aufbau,
+* Architektur und Datenfluss von Diagnose, OpenCode-Backend, Prompt-Aufbau,
   sicheren Fixes, Vorlagen, strukturierten Patches und Preflight.
 * der lokale Read-only-Wissensindex: Wurzeln, Scan-Limits, Chunking, Ranking,
   Cache, Zitate und Einstellungen.
 * Modulübersicht unter `app/ai/` und `app/ui/`.
-* Claude-Anfrage (Anthropic-SDK, Streaming, Modellwahl, Fallback bei
-  Verweigerung), Anmeldedaten, Fehlerbehandlung und Sessions im Arbeitsspeicher.
+* OpenCode-Kommando, JSONL-Events, Sessions und Windows-`.cmd`-Auflösung.
 * Kontextgrenzen, Redaktion und was das Programm tatsächlich verlässt.
 * Allow-Listen, Typ-/Bereichsprüfungen, Undo und die Sicherheitsschranken.
 * Tests, Live-Verifikation und Erweiterungspunkte (neues Backend, neue Vorlage,
@@ -1005,8 +1103,8 @@ details…** und im Hilfethema **AI Implementation** erreichbar.
 Kurz zusammengefasst:
 
 * `app/ai/` ist Qt-frei und enthält den deterministischen Kern.
-* `app/ai/backend.py` kapselt Claude (Anthropic-Python-SDK) hinter
-  `AiBackend`; ein anderes Backend kann später dieselbe Diagnose-, Kontext- und
+* `app/ai/backend.py` kapselt OpenCode hinter `AiBackend`; ein anderes Backend
+  (z. B. Copilot SDK) kann später dieselbe Diagnose-, Kontext- und
   Validierungsschicht nutzen.
 * `app/ai/fixes.py` erlaubt nur wenige Solver-/Mesh-/Port-Felder.
 * `app/ai/project_patch.py` akzeptiert nur deklarative Operationen und feste
@@ -1087,7 +1185,7 @@ bzw. nachdem der Solver gelaufen ist:
 
 ![Mesh-Viewer, XY-Schnitt in der Patch-Ebene](images/mesh_viewer.png)
 
-**Mesh-Viewer, XY-Schnitt bei z = 1,6 mm.** Das Gitter erscheint als Linien, die Geometrie als Flächen: 75-mm-Board (blau), Patch mit den beiden Treppen-Fasen (orange), Port (rot), NF2FF-Box (violett gestrichelt) und Rechen-Domain (schwarz gestrichelt). Man sieht, wie die Zellen über dem Patch feiner werden und nach außen auf die maximal erlaubte Zellgröße wachsen. Der Schieber neben „Plane" legt den Schnitt, „Mesh grid" blendet das Gitter, „Cell sizes" färbt die Zellgrößen, „Overview" zeigt die 3D-Ansicht. Rechtsklick auf eine markierte Zelle öffnet die Reparatur-Aktionen aus §6.1. Der Plot nutzt die volle Tab-Breite und -Höhe (Legende im Bild); **Fit** setzt Zoom/Pan zurück, die Mesh-Zellen bleiben immer quadratisch (1:1) und die Geometrie wird nicht verzerrt, **Maximize** blendet das Log-Panel für die volle Fensterhöhe aus (Restore bzw. Tab-Wechsel stellt es wieder her), **Pop-out…** öffnet ein maximiertes eigenes Fenster. Beim **ersten** Öffnen des Mesh-Viewer-Tabs in einer Sitzung wird automatisch maximiert und eingepasst; spätere Besuche behalten das gewählte Layout. Beim Projektwechsel und beim Öffnen des Tabs wird ein mehr als 3× zu großer Alt-Zoom automatisch eingepasst; ein bewusster Zoom bleibt beim Mesh-Rebuild erhalten.
+**Mesh-Viewer, XY-Schnitt bei z = 1,6 mm.** Das Gitter erscheint als Linien, die Geometrie als Flächen: 75-mm-Board (blau), Patch mit den beiden Treppen-Fasen (orange), Port (rot), NF2FF-Box (violett gestrichelt) und Rechen-Domain (schwarz gestrichelt). Man sieht, wie die Zellen über dem Patch feiner werden und nach außen auf die maximal erlaubte Zellgröße wachsen. Der Schieber neben „Plane" legt den Schnitt, „Mesh grid" blendet das Gitter, „Cell sizes" färbt die Zellgrößen, „Overview" zeigt die 3D-Ansicht. Rechtsklick auf eine markierte Zelle öffnet die Reparatur-Aktionen aus §6.1. Der Plot nutzt die volle Tab-Breite und -Höhe (Legende im Bild); **Fit** setzt Zoom/Pan zurück, die Mesh-Zellen bleiben immer quadratisch (1:1) und die Geometrie wird nicht verzerrt, **Maximize** blendet das Log-Panel für die volle Fensterhöhe aus (Restore bzw. Tab-Wechsel stellt es wieder her), **Pop-out…** öffnet ein maximiertes eigenes Fenster. Beim **ersten** Öffnen des Mesh-Viewer-Tabs in einer Sitzung wird automatisch maximiert und eingepasst; spätere Besuche behalten das gewählte Layout. Beim Projektwechsel und beim Öffnen des Tabs wird ein mehr als 3× zu großer Alt-Zoom automatisch eingepasst; ein bewusster Zoom bleibt beim Mesh-Rebuild erhalten. Ist der Mesh-Viewer-Tab beim Laden eines Presets oder Projekts bereits offen, wird das neue Mesh sofort geladen bzw. gebaut; sonst passiert das beim nächsten Öffnen des Tabs.
 
 ---
 
@@ -1095,7 +1193,7 @@ bzw. nachdem der Solver gelaufen ist:
 
 ![S-Params](images/sparams_viewer.png)
 
-**S-Params.** Smith-Chart, |S| dB, Phase, VSWR; Marker per Klick, „Go to S-min“ springt auf das Resonanzminimum, „Pop out“ löst den Plot in ein eigenes Fenster. Die Markerliste zeigt für jede markierte Frequenz die Werte aller angehakten Traces und aktualisiert sich beim An-/Abhaken.
+**S-Params.** Smith-Chart, |S| dB, Phase, VSWR; Marker per Klick, "Go to S-min" springt auf das Resonanzminimum, "Pop out" löst den Plot in ein eigenes Fenster. Die Markerliste zeigt für jede markierte Frequenz die Werte aller sichtbaren Traces aller geladenen Dateien. **Files & traces:** Bis zu vier Dateien; **Add…** öffnet eine Häkchenliste (Browse… für einen anderen Ordner), **Remove** entfernt die ausgewählte Datei. Jede Datei lässt sich aufklappen; jeder Trace hat sein eigenes **Smooth %** (Doppelklick auf die Zelle, 0 = Rohdaten; Mausrad über der Zelle ändert in 0,1-%-Schritten). Klick auf eine Trace-Zeile aktiviert sie; Häkchen blenden jeden Trace/jede Datei aus, auch die aktive. Die Markerliste zeigt alle sichtbaren Traces aller geladenen Dateien; **Smooth all visible…** setzt einen Wert (0,1-%-Schritte) für alle sichtbaren Traces. |S| in dB und Phase werden getrennt gemittelt, damit eine schnell drehende Phase (Kabel-/Delay-Welligkeit) den Pegel nicht auslöscht. Rechtsklick auf eine Datei → **Set as reference**; Delta vergleicht die aktive Datei mit ihr, die anderen Dateien werden im Delta-Modus ausgeblendet. Port-Mapping und Vergleichs-Exporte bleiben erhalten. **Zoom/Pan** über die Werkzeugleiste; solange Zoom oder Pan aktiv ist, setzen Klicks keine Marker. Marker hinzufügen, ausblenden, löschen oder leeren behält den aktuellen Zoom.
 
 
 1. **S-Params Viewer**
@@ -1169,7 +1267,7 @@ bzw. nachdem der Solver gelaufen ist:
 
 ![3D-Muster](images/antenna_3d_pattern.png)
 
-**3D-Muster.** Die drei Raumrichtungen sind mit x/y/z beschriftet. Der Radius ist auf das dBi-Fenster normiert (Regler „dBi min" in der Toolbar), die absoluten Werte liefert die Farbskala rechts.
+**3D-Muster.** VTK-Renderer mit feiner Kugel, Gouraud-Schattierung, echter Key-/Fill-/Rim-Beleuchtung, MSAA/FXAA, Skalarleiste und Orientierungsmarker; ohne OpenGL wird auf die Matplotlib-3D-Ansicht zurückgefallen. Das 3D-Muster lässt sich als eigenes VTK-Fenster herauslösen; Freq, Cmap, Feld, dBi-Fenster, Kamera und Zoom werden synchron gehalten. 2D-Plots nutzen weiterhin das Standard-Pop-out. Die drei Raumrichtungen sind mit x/y/z beschriftet. Der Radius ist auf das dBi-Fenster normiert (Regler „dBi min" in der Toolbar), die absoluten Werte liefert die Farbskala rechts. Navigation: linke Maustaste dreht, mittlere Maustaste verschiebt, Mausrad oder +/− zoomt; Rechtsklick öffnet den Analyse-Dialog. Im 3D-Modus setzt Home Ansicht und Zoom zurück, die Diskette exportiert ein hochauflösendes PNG; die Matplotlib-Pan/Zoom/Subplot/Customize-Buttons sind dort ausgeblendet.
 
 ![Polarization-Dialog](images/polarization_dialog.png)
 
@@ -1181,7 +1279,7 @@ bzw. nachdem der Solver gelaufen ist:
 
 **|Et| im Substrat, Schnitt aus dem Felddump Et_substrate (2,45-GHz-Beispiel).** Zwei Maxima links und rechts der Mitte, dazwischen die Moden-Null. Die Achsen stehen in Metern, die Farbskala in V/m. Solche Schnitte schreibt das Postprocessing als PNG neben den Dump (`work/<projekt>/fields/`). Die interaktive Ansicht bietet der Tab **Field Viewer**: Schnittflächen und Iso-Flächen, Vektorpfeile („Vectors") für die Feldrichtung, Serien-Playback über die Zeit- oder Frequenzschritte, Export als VTK-Serie inklusive ParaView-Collection (`<dump>.pvd`) und als MP4/GIF.
 
-Aufbau: oben die Aktionsleiste (`Open`, `Export ▾`, `Video`, `Pop out`, `Reset view`), links das einklappbare Display-Panel mit **Data**, **Slice / Iso**, **Colour** und **Vectors**, unten die Playback-Leiste. Der Slice-/Iso-Block erscheint nur bei den passenden Darstellungen; die Export-Details (per-step, step stride) liegen im `Export ▾`-Menü. Unter `Settings` → **Viewer settings…** → **Layout** ist wählbar: **B** = Panel fest links, **C** = Minimal-Ansicht mit `Display…`-Popup.
+Aufbau: oben die Aktionsleiste (`Open`, `Export ▾`, `Video`, `Pop out`, `Reset view`), links das einklappbare Display-Panel mit **Data**, **Slice / Iso**, **Colour** und **Vectors**, unten die Playback-Leiste. Der Slice-/Iso-Block erscheint nur bei den passenden Darstellungen; die Export-Details (per-step, step stride) liegen im `Export ▾`-Menü. Unter `Settings` → **Viewer settings** → **Field Viewer…** → Tab **Viewer** → **Layout** ist wählbar: **B** = Panel fest links, **C** = Minimal-Ansicht mit `Display…`-Popup.
 
 Drei Schalter erweitern die Ansicht in Richtung ParaView:
 
@@ -1193,7 +1291,29 @@ Drei Schalter erweitern die Ansicht in Richtung ParaView:
 
 Die Stromlinien brauchen ein Vektor-Array mit drei Komponenten. Der VTK-Export schreibt es als `field`, sobald der Dump xyz-Komponenten enthält — genau dann ist der Schalter aktiv. Ein Dump, der nur den Betrag speichert, lässt ihn ausgegraut, und der Tooltip nennt den Grund.
 
-Unter `Settings` → **Viewer settings…** liegen alle Field-Viewer-Defaults (Auto-play, Standardansicht, Vektorpfeile) und die **Farbskala**: Colormap (jet, turbo, viridis, plasma, inferno, magma, coolwarm, rainbow, grayscale), **Reverse the colours**, Anzahl der **Colour steps** (256 = weicher Verlauf, bis 2 = diskrete Farbbänder) und eine Live-Vorschau. Die Einstellung wirkt sofort auf Fläche und Farbleiste und wird gespeichert; der Default bleibt die klassische Blau-nach-Rot-Tabelle. Die Zahlen-Grenzen bleiben im Viewer (`Auto`, `min`, `max`, `Log scale`). Der Farbleisten-Titel wird im selben Fenster unter **Colour bar title** eingestellt: links neben oder über dem Balken, mit X/Y-Position (normierte Viewport-Koordinaten), Textgröße und Drehwinkel. Der Balken selbst hat unter **Colour bar** X/Y-Position, Breite/Höhe, Schriftart (Arial/Times/Courier) und Label-Schriftgröße. **Preview** wendet die Einstellungen ohne Speichern auf den Viewer an; **Cancel** stellt den vorherigen Zustand wieder her, **Save** übernimmt sie. Das Fenster ist in die Tabs **Viewer**, **Colour** und **Colour bar** gegliedert.
+Unter `Settings` → **Viewer settings** → **Field Viewer…** liegen alle Field-Viewer-Defaults in den Tabs **Colours** (Farben/Deckkraft), **Viewer** (Layout, Auto-play, Standardansicht, Vektorpfeile) und **Colour Scale** (Farbskala, Farbleiste und Titel); dazu kommt **Mouse** für die 3D-Navigation. Die **Farbskala** bietet Colormap (jet, turbo, viridis, plasma, inferno, magma, coolwarm, rainbow, grayscale), **Reverse the colours**, Anzahl der **Colour steps** (256 = weicher Verlauf, bis 2 = diskrete Farbbänder) und eine Live-Vorschau. Die Einstellung wirkt sofort auf Fläche und Farbleiste und wird gespeichert; der Default bleibt die klassische Blau-nach-Rot-Tabelle. Die Zahlen-Grenzen bleiben im Viewer (`Auto`, `min`, `max`, `Log scale`). Der Farbleisten-Titel wird unter **Colour bar title** eingestellt: links neben oder über dem Balken, mit X/Y-Position (normierte Viewport-Koordinaten), Textgröße und Drehwinkel. Der Balken selbst hat unter **Colour bar** X/Y-Position, Breite/Höhe, Schriftart (Arial/Times/Courier) und Label-Schriftgröße. **Preview** wendet die Einstellungen ohne Speichern auf den Viewer an; **Cancel** stellt den vorherigen Zustand wieder her, **Save** übernimmt sie.
+
+Unter `Settings` → **Viewer settings** liegen die getrennten Einträge
+**Field Viewer…**, **3D Design…**, **3D Antenna Pattern…** und
+**Mesh-Viewer…**. Jeder Eintrag öffnet einen eigenen Dialog mit den Farben und
+Effekten des jeweiligen Viewers (der Mesh-Viewer zusätzlich
+Critical-Cell-Schwellwert sowie Farbe und Deckkraft des
+3D-Design-Mesh-Gitters):
+**Field Viewer** (Hintergrund, Geometrie-Ghosts, Kanten, X/Y/Z-Achsen und
+Ruler, Feldrahmen, Farbleisten-Text; **Geometry opacity** und
+**Surface transparency**), **3D Design** (Hintergrund, Achsen,
+Domain-/NF2FF-/Port-Rahmen, Selektionsumriss; **Geometry opacity** und
+**Overlay transparency**) und **Antenna Pattern 3D** (Gradienten-Hintergrund,
+Referenzgitter, Wireframe, Peak-Marker, Farbleiste, Titel,
+Orientierungsachsen; **Surface opacity**, **Wireframe transparency** und
+**Grid transparency**). **Field Viewer…** enthält zusätzlich die Tabs
+**Viewer**, **Colour Scale** und **Mouse**. Jeder Dialog hat einen
+**Reset … to defaults**-Knopf;
+**Preview** wendet die Palette ohne Speichern auf die offenen Viewer und deren
+Pop-outs an, **Cancel** stellt den Ausgangszustand wieder her, **Save**
+speichert sie in `app_settings.json`. Die 2D-Mesh-Viewer-Farben und das
+3D-Design-Mesh-Gitter liegen jetzt unter
+**Viewer settings → Mesh-Viewer…**.
 
 ![Magic Tee 10 GHz](images/field_viewer_magic_tee.png)
 

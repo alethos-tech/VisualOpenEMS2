@@ -1,0 +1,17 @@
+==========================================================================
+SIMULATION STATUS
+==========================================================================
+Verdict   : WARNING - not converged (max timesteps); 2 warning(s)
+Trust     : use with care
+Run       : exit 0 | not converged
+Engine    : dt 0.2601 ps (Rennings_1) | Nyquist 699 TS @ 2.751 GHz
+          : cells 80x59x29 = 136880 | operator 6.3 MiB | field 3.1 MiB
+          : excitation 300 TS (0.07802 ns) | max TS = 1.00 x excitation
+Results   : 201 points | 2.15 GHz .. 2.75 GHz
+          : S11 min -7.21 dB @ 2.15 GHz | no -10 dB match in the sweep
+          : passivity max |S|^2 = 0.190 @ 2.75 GHz | in core band 0.190
+Findings  :
+  [WARNING] engine_warning: WARNING: NF2FF box is only 22.56 from the geometry on zmax (< lambda/4 = 27.25). The reactive near field can overestimate Prad/efficiency � use 'Fit NF2FF to...
+  [WARNING] not_converged: max timesteps reached before the end criteria — the fields were still changing when the run stopped
+Log       : C:\Users\istra\Documents\claude_ps\VisualOpenEMS\examples\mcp_tutorial\patch_2g45\runs\job-20261211-235144-387198\sim_log.txt
+==========================================================================

@@ -64,8 +64,10 @@ class AppSettings:
     project_panel_visible: bool = True
     #: Mesh Viewer overlay colours: grid/domain/nf2ff/port/port_inactive/critical
     mesh_viewer_colors: dict = field(default_factory=dict)
-    #: 3D Design mesh section-plane colour (Viewer settings → Mesh colours)
+    #: 3D Design mesh section-plane colour (Viewer colours → Mesh-Viewer)
     design_mesh_color: str = "#ffffff"
+    #: 3D Design mesh section-plane grid opacity (0..1)
+    design_mesh_opacity: float = 0.25
     #: critical-cell visibility threshold (runtime penalty 1/10/100x)
     mesh_critical_min_penalty: float = 1.0
 
@@ -103,6 +105,13 @@ class AppSettings:
     #: remembered geometry (base64 QByteArray) of the Display popup
     field_viewer_display_geometry: str = ""
 
+    # --- Viewer colours (VTK) ---
+    #: Custom palettes for the VTK viewers; empty = module defaults.  Keys and
+    #: defaults live in app.ui.viewer_colors (Settings -> Viewer colours).
+    field_viewer_colors: dict = field(default_factory=dict)
+    design_viewer_colors: dict = field(default_factory=dict)
+    antenna_vtk_colors: dict = field(default_factory=dict)
+
     # --- Antenna pattern viewer (matplotlib 3D) ---
     #: 3D surface/rotation preset: "fast" (few polygons, no AA),
     #: "balanced" (default, smooth shaded) or "high" (fine grid, slower)
@@ -121,14 +130,11 @@ class AppSettings:
     variable_autocomplete: bool = True
 
     # --- AI assistant (error analysis) ---
-    #: "offline" = deterministic diagnosis only, nothing is sent;
-    #: "claude" = Claude through the Anthropic API (explicit opt-in)
+    #: "offline" = deterministic diagnosis only; "opencode" = local CLI backend
     ai_provider: str = "offline"
-    #: Claude model ID; empty = app.ai.backend.DEFAULT_CLAUDE_MODEL
+    ai_opencode_cmd: str = "opencode"
+    #: optional provider/model id passed to "opencode run --model"
     ai_model: str = ""
-    #: path of the API key file (the path only, never the key);
-    #: empty = app.ai.credentials.default_key_file()
-    ai_api_key_file: str = ""
     ai_timeout_s: int = 180
     #: auto | de | en
     ai_answer_language: str = "auto"
@@ -140,6 +146,15 @@ class AppSettings:
     ai_knowledge_paths: str = ""
     #: character budget for retrieved knowledge excerpts in one prompt
     ai_knowledge_max_chars: int = 8000
+
+    # --- MCP / AI control (off by default for security) ---
+    #: Master switch for the optional MCP server and the GUI live bridge.
+    #: Off by default: an MCP client can read/write projects and start solver
+    #: runs (with confirm=true), so the user must opt in explicitly.
+    mcp_enabled: bool = False
+    #: Let MCP clients control this running GUI window over the loopback
+    #: bridge. Only effective while ``mcp_enabled`` is true.
+    mcp_live_bridge: bool = True
 
     def port_defaults(self) -> dict:
         """Defaults applied when FreeCAD/export omits port fields."""
@@ -203,13 +218,6 @@ class AppSettings:
         data = json.loads(target.read_text(encoding="utf-8"))
         known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
         s = cls(**{k: v for k, v in data.items() if k in known})
-        # The OpenCode backend was removed.  Never switch an existing
-        # installation to a new provider silently: fall back to offline mode
-        # and drop OpenCode model IDs (e.g. "provider/model").
-        if s.ai_provider not in ("offline", "claude"):
-            s.ai_provider = "offline"
-        if not str(s.ai_model or "").startswith("claude-"):
-            s.ai_model = ""
         # remember where they came from so save() writes back there (tests and
         # portable installs use a custom path)
         s._source_path = target

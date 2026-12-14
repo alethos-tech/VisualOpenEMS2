@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -12,10 +13,19 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
-from app.ui.sparam_viewer import SParamViewer, find_latest_sparam_files, load_network_from_path
+import numpy as np
+
+from app.ui.sparam_viewer import (
+    SParamFilePickerDialog,
+    SParamPercentDialog,
+    SParamViewer,
+    find_latest_sparam_files,
+    load_network_from_path,
+)
 
 
 def main() -> int:
@@ -45,25 +55,163 @@ def main() -> int:
     print("ports combo:", [viewer.cmb_port.itemText(i) for i in range(viewer.cmb_port.count())])
     print("trace S11", None if viewer._trace("S11") is None else viewer._trace("S11").shape)
 
-    # --- trace visibility: no fallback to the Primary trace ---------------
-    for i in range(viewer.trace_list.count()):
-        viewer.trace_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+    # --- display smoothing (active trace) --------------------------------
+    raw_s11 = viewer._trace("S11")
+    if raw_s11 is None:
+        print("FAIL: S11 trace missing for smoothing check")
+        return 16
+    raw_copy = raw_s11.copy()
+    viewer.set_smoothing_percent(10)
+    smoothed_s11 = viewer._trace("S11")
+    if smoothed_s11 is None or np.array_equal(raw_copy, smoothed_s11):
+        print("FAIL: 10 % smoothing did not change the trace")
+        return 16
+    if viewer.smoothing_percent() != 10:
+        print("FAIL: active trace smoothing is not 10 %")
+        return 16
+    viewer.set_smoothing_percent(0)
+    if not np.allclose(viewer._trace("S11"), raw_copy):
+        print("FAIL: 0 % smoothing did not restore the raw trace")
+        return 16
+    viewer.popout_graph()
     app.processEvents()
-    viewer._redraw()
+    popout = viewer._graph_win
+    if popout is None or popout.spn_smooth.value() != 0:
+        print("FAIL: pop-out smoothing control not initialised")
+        return 16
+    popout.spn_smooth.setValue(5)
     app.processEvents()
-    if viewer._checked_traces():
-        print("FAIL: unchecked trace list still reports visible traces")
-        return 15
-    ax = viewer.figure.axes[0]
-    empty_text = " ".join(t.get_text() for t in ax.texts)
-    if "No S-parameter traces selected" not in empty_text:
-        print("FAIL: no-trace empty state missing:", empty_text)
-        return 15
-    if ax.lines:
-        print("FAIL: unchecked trace list still draws lines")
-        return 15
+    if viewer.smoothing_percent() != 5:
+        print("FAIL: pop-out smoothing did not reach the active trace")
+        return 16
+    viewer.set_smoothing_percent(0)
+    if popout.spn_smooth.value() != 0:
+        print("FAIL: pop-out smoothing control not synchronised")
+        return 16
+    viewer.restore_graph_to_tab()
+    app.processEvents()
+    print("display smoothing OK")
 
+    # --- per-trace smoothing ----------------------------------------------
+    raw_s11 = viewer._trace_from_matrix(
+        np.asarray(viewer.network.s), "S11"
+    ).copy()
+    raw_s22 = viewer._trace_from_matrix(
+        np.asarray(viewer.network.s), "S22"
+    ).copy()
+    viewer.set_trace_smoothing("S22", 5.0, dataset_index=0)
+    if np.allclose(viewer._trace("S22"), raw_s22):
+        print("FAIL: S22 should be smoothed at 5 %")
+        return 19
+    viewer.set_trace_smoothing("S11", 0.0, dataset_index=0)
+    if not np.array_equal(viewer._trace("S11"), raw_s11):
+        print("FAIL: S11 at 0 % is not raw")
+        return 19
+    if viewer.smoothing_percent() != 0:
+        print("FAIL: active S11 should report 0 %")
+        return 19
+    viewer._activate_dataset(0, "S22")
+    if viewer.smoothing_percent() != 5:
+        print("FAIL: active S22 should report 5 %")
+        return 19
+    viewer.set_trace_smoothing("S22", 0.0, dataset_index=0)
+    viewer._activate_dataset(0, "S11")
+    print("per-trace smoothing OK")
+
+    # --- multiple files / datasets ---------------------------------------
+    s1p_files = [p for p in files if p.suffix.lower() == ".s1p"]
+    if len(s1p_files) >= 2:
+        viewer._activate_dataset(0, "S11")
+        before = len(viewer.datasets)
+        added = viewer.add_datasets(s1p_files[:2], show_error=False)
+        if added != 2 or len(viewer.datasets) != before + 2:
+            print("FAIL: dataset files not loaded")
+            return 17
+        if viewer.curve_tree.topLevelItemCount() != len(viewer.datasets):
+            print("FAIL: dataset tree not populated")
+            return 17
+        viewer._redraw()
+        app.processEvents()
+        legend = viewer.figure.axes[0].get_legend()
+        labels = [t.get_text() for t in legend.get_texts()] if legend else []
+        for ds in viewer.datasets[before:]:
+            name = viewer._dataset_label(ds)
+            if not any(name in label for label in labels):
+                print("FAIL: dataset missing from legend:", name, labels)
+                return 17
+        first_new = viewer.datasets[before]
+        first_new.traces["S11"].visible = False
+        viewer._rebuild_curve_tree()
+        viewer._redraw()
+        app.processEvents()
+        if first_new.traces["S11"].visible:
+            print("FAIL: dataset visibility toggle did not reach the model")
+            return 17
+        first_new.traces["S11"].visible = True
+        viewer._rebuild_curve_tree()
+        # A marker must list values from every loaded file that covers it.
+        mid = float(np.mean(viewer.network.f))
+        covering = [
+            ds
+            for ds in viewer.datasets[before:]
+            if float(np.min(ds.network.f)) <= mid <= float(np.max(ds.network.f))
+        ]
+        if covering:
+            viewer._clear_markers()
+            viewer._add_marker_at_freq(mid)
+            rows = [
+                viewer.marker_list.item(i).text()
+                for i in range(viewer.marker_list.count())
+            ]
+            for ds in covering:
+                if not any(viewer._dataset_label(ds) in row for row in rows):
+                    print(
+                        "FAIL: marker list misses a loaded file:",
+                        viewer._dataset_label(ds),
+                        rows,
+                    )
+                    return 17
+            viewer._clear_markers()
+        viewer.remove_dataset(before)
+        viewer.remove_dataset(before)
+        if len(viewer.datasets) != before:
+            print("FAIL: removing datasets left the wrong number")
+            return 17
+        picker = SParamFilePickerDialog(s1p_files[0].parent, None, [], viewer)
+        if picker.list.count() < 1:
+            print("FAIL: file picker lists no files")
+            return 17
+        picker._check_all(True)
+        if not picker.selected_paths():
+            print("FAIL: file picker returns no checked files")
+            return 17
+        picker.close()
+        print("file picker OK")
+        print("multiple files OK")
+    else:
+        print("SKIP: fewer than two s1p fixtures for the dataset check")
+
+    # --- tree checkbox sync, marker rows, wheel smoothing -----------------
+    viewer._activate_dataset(0, "S11")
+    viewer._clear_markers()
+    root = viewer.curve_tree.topLevelItem(0)
     s21_item = next(
+        (
+            root.child(i)
+            for i in range(root.childCount())
+            if root.child(i).text(1) == "S21"
+        ),
+        None,
+    )
+    if s21_item is None:
+        print("FAIL: S21 tree item missing")
+        return 20
+    s21_item.setCheckState(0, Qt.CheckState.Checked)
+    app.processEvents()
+    if not viewer.datasets[0].traces["S21"].visible:
+        print("FAIL: tree checkbox did not reach the model")
+        return 20
+    hidden_s21 = next(
         (
             viewer.trace_list.item(i)
             for i in range(viewer.trace_list.count())
@@ -71,26 +219,110 @@ def main() -> int:
         ),
         None,
     )
-    if s21_item is None:
-        print("FAIL: S21 trace item missing")
+    if hidden_s21 is None or hidden_s21.checkState() != Qt.CheckState.Checked:
+        print("FAIL: tree checkbox did not sync the marker list source")
+        return 20
+    f_mid = float(np.mean(viewer.network.f))
+    viewer._add_marker_at_freq(f_mid)
+    rows = [
+        viewer.marker_list.item(i).text()
+        for i in range(viewer.marker_list.count())
+    ]
+    if not any("S11" in row for row in rows) or not any(
+        "S21" in row for row in rows
+    ):
+        print("FAIL: marker list does not show every visible trace:", rows)
+        return 20
+    viewer._clear_markers()
+
+    # Mouse wheel over the Smooth % cell: 0.1 % steps.
+    viewer.set_trace_smoothing("S21", 0.0, dataset_index=0)
+    app.processEvents()
+    root = viewer.curve_tree.topLevelItem(0)
+    s21_item = next(
+        root.child(i)
+        for i in range(root.childCount())
+        if root.child(i).text(1) == "S21"
+    )
+    rect = viewer.curve_tree.visualItemRect(s21_item)
+    pos = QPoint(viewer.curve_tree.columnViewportPosition(2) + 10, rect.center().y())
+    wheel = QWheelEvent(
+        QPointF(pos),
+        QPointF(viewer.curve_tree.viewport().mapToGlobal(pos)),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(viewer.curve_tree.viewport(), wheel)
+    app.processEvents()
+    if abs(viewer.datasets[0].traces["S21"].smooth_percent - 0.1) > 1e-9:
+        print(
+            "FAIL: mouse wheel did not add 0.1 %:",
+            viewer.datasets[0].traces["S21"].smooth_percent,
+        )
+        return 20
+    viewer.set_trace_smoothing("S21", 0.0, dataset_index=0)
+    percent_dlg = SParamPercentDialog("Smoothing", "Value:", 1.0, viewer)
+    if percent_dlg.spin.singleStep() != 0.1 or percent_dlg.spin.decimals() != 1:
+        print("FAIL: percent dialog does not use 0.1 % steps")
+        return 20
+    percent_dlg.close()
+    print("tree checkbox / marker rows / wheel smoothing OK")
+
+    # --- visibility and active switching ----------------------------------
+    viewer._activate_dataset(0, "S11")
+    for i in range(viewer.trace_list.count()):
+        item = viewer.trace_list.item(i)
+        if item.text() != "S11":
+            item.setCheckState(Qt.CheckState.Unchecked)
+    app.processEvents()
+    if viewer._checked_traces() != ["S11"]:
+        print(
+            "FAIL: active trace should be the only visible trace",
+            viewer._checked_traces(),
+        )
         return 15
-    s21_item.setCheckState(Qt.CheckState.Checked)
+    s11_item = next(
+        (
+            viewer.trace_list.item(i)
+            for i in range(viewer.trace_list.count())
+            if viewer.trace_list.item(i).text() == "S11"
+        ),
+        None,
+    )
+    if s11_item is None:
+        print("FAIL: S11 trace item missing")
+        return 15
+    s11_item.setCheckState(Qt.CheckState.Unchecked)
     app.processEvents()
-    viewer._redraw()
+    if "S11" in viewer._checked_traces():
+        print("FAIL: S11 checkbox did not hide the trace")
+        return 15
+    viewer._activate_dataset(0, "S21")
     app.processEvents()
-    if viewer._checked_traces() != ["S21"]:
-        print("FAIL: selecting S21 check state:", viewer._checked_traces())
+    if viewer.active_key != "S21":
+        print("FAIL: S21 did not become active")
         return 15
     labels = [line.get_label() for line in viewer.figure.axes[0].lines]
-    if "S21" not in labels or "S11" in labels:
-        print("FAIL: selecting only S21 still draws S11:", labels)
+    if not any("S21" in label for label in labels):
+        print("FAIL: active S21 is not drawn:", labels)
         return 15
-    print("trace visibility/no-fallback OK")
+    if any("S11" in label for label in labels):
+        print("FAIL: hidden S11 is still drawn:", labels)
+        return 15
+    viewer.datasets[0].traces["S21"].visible = False
+    viewer._activate_dataset(0, "S11")
+    viewer.datasets[0].traces["S11"].visible = True
+    viewer._rebuild_curve_tree()
+    viewer._redraw()
+    print("active trace visibility OK")
 
     # --- explicit export: Touchstone, CSV, ASCII --------------------------
     import tempfile
 
-    import numpy as np
     import skrf as rf
 
     from app.postproc.sparams import (
@@ -236,7 +468,9 @@ def main() -> int:
                 return item
         return None
 
-    removed = tr_keys[0]
+    removed = next(
+        (key for key in tr_keys if key != viewer.active_key), tr_keys[0]
+    )
     item = _trace_item(removed)
     if item is None:
         print("FAIL: trace item missing:", removed)
@@ -315,8 +549,6 @@ def main() -> int:
         return 2
 
     # click-like: add marker at midpoint
-    import numpy as np
-
     f_mid = float(np.mean(viewer.network.f))
     viewer.markers.append(f_mid)
     viewer.markers.sort()
@@ -361,6 +593,71 @@ def main() -> int:
         print("FAIL: marker list out of sync after delete")
         return 10
     print("delete marker OK:", n_before, "->", len(viewer.markers))
+
+    # --- zoom tool vs. marker clicks -------------------------------------
+    from matplotlib.backend_bases import MouseEvent
+
+    viewer._clear_markers()
+    viewer.cmb_plot.setCurrentText("|S| dB")
+    app.processEvents()
+    canvas = viewer.canvas
+    ax = viewer.figure.axes[0]
+    canvas.draw()
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    zx0 = x0 + 0.25 * (x1 - x0)
+    zx1 = x0 + 0.75 * (x1 - x0)
+    zy0 = y0 + 0.25 * (y1 - y0)
+    zy1 = y0 + 0.75 * (y1 - y0)
+    viewer.toolbar.zoom()
+    app.processEvents()
+    p0 = ax.transData.transform((zx0, zy0))
+    p1 = ax.transData.transform((zx1, zy1))
+    MouseEvent("button_press_event", canvas, p0[0], p0[1], button=1)._process()
+    MouseEvent(
+        "motion_notify_event",
+        canvas,
+        p1[0],
+        p1[1],
+        button=1,
+        buttons={1},
+    )._process()
+    MouseEvent("button_release_event", canvas, p1[0], p1[1], button=1)._process()
+    app.processEvents()
+    ax = viewer.figure.axes[0]
+    if viewer.markers:
+        print("FAIL: zoom rectangle added a marker")
+        return 18
+    if abs(ax.get_xlim()[0] - zx0) > 0.2 or abs(ax.get_xlim()[1] - zx1) > 0.2:
+        print("FAIL: zoom rectangle did not change the view", ax.get_xlim(), (zx0, zx1))
+        return 18
+    viewer.toolbar.zoom()
+    app.processEvents()
+    click = SimpleNamespace(
+        button=1,
+        inaxes=ax,
+        xdata=(zx0 + zx1) / 2,
+        ydata=(zy0 + zy1) / 2,
+        x=200,
+        y=200,
+    )
+    viewer._on_click(click)
+    app.processEvents()
+    ax = viewer.figure.axes[0]
+    if len(viewer.markers) != 1:
+        print("FAIL: normal click did not add a marker")
+        return 18
+    if abs(ax.get_xlim()[0] - zx0) > 0.2 or abs(ax.get_xlim()[1] - zx1) > 0.2:
+        print("FAIL: marker click reset the zoom")
+        return 18
+    viewer._clear_markers()
+    app.processEvents()
+    if abs(viewer.figure.axes[0].get_xlim()[0] - zx0) > 0.2:
+        print("FAIL: clearing markers reset the zoom")
+        return 18
+    viewer._redraw()
+    app.processEvents()
+    print("zoom + marker interaction OK")
 
     out = work / "sparam_viewer_smoke.png"
     viewer.canvas.draw()

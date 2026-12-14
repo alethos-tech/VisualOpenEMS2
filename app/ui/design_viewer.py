@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.object_display import display_alpha, display_rgb, normalize_display
+from app.viewer_colors import DEFAULT_DESIGN_COLORS, rgb01
 from app.ui.vtk_viewer import (
     VIEW_PRESETS,
     VtkFieldViewer,
@@ -84,6 +85,9 @@ def _normalise_box(box: Any) -> tuple[list[float], list[float]] | None:
 class Design3DViewer(VtkFieldViewer):
     """Interactive 3D view of the project design (geometry + ports + NF2FF)."""
 
+    #: colour defaults used by the Settings -> Viewer colours dialog
+    COLOR_DEFAULTS = DEFAULT_DESIGN_COLORS
+
     #: The AppCSXCAD button in the design tool bar was clicked.
     open_appcsxcad_requested = Signal()
 
@@ -114,6 +118,8 @@ class Design3DViewer(VtkFieldViewer):
         self._mesh_color = (1.0, 1.0, 1.0)
         #: mesh-plane grid opacity (right-click "Mesh grid opacity")
         self._mesh_opacity = 0.25
+        #: domain/NF2FF overlay opacity from Viewer colours
+        self._overlay_opacity = 1.0
         self._highlight_names: list[str] = []
         self._highlight_boxes: list[tuple[tuple, tuple]] = []
         self._highlight_label = ""
@@ -1354,6 +1360,36 @@ class Design3DViewer(VtkFieldViewer):
         except Exception:  # noqa: BLE001 — never block on a redraw
             pass
 
+    def _apply_color_options(self) -> None:
+        """Apply background/axis/overlay colours to the design scene."""
+        try:
+            transparency = max(
+                0.0,
+                min(
+                    100.0,
+                    float(self._colors.get("overlay_transparency", 0.0)),
+                ),
+            )
+            self._overlay_opacity = 1.0 - transparency / 100.0
+        except (TypeError, ValueError):
+            self._overlay_opacity = 1.0
+        if self._renderer is None:
+            return
+        self._renderer.SetBackground(
+            *rgb01(
+                self._colors.get("background"),
+                self.COLOR_DEFAULTS["background"],
+            )
+        )
+        try:
+            self._draw_geometry()
+            self._draw_design_overlays()
+            self._draw_mesh_plane()
+            self._update_corner_marker()
+        except Exception:  # noqa: BLE001 - a colour change must never block
+            pass
+        self._render()
+
     def apply_view_preset(self, key: str | None = None) -> None:
         """Fit/standard view using the design bounds, not axes/label bounds.
 
@@ -1415,7 +1451,12 @@ class Design3DViewer(VtkFieldViewer):
                 # opaque fill + a bright outline: the object stays readable
                 # even when its colour is close to the dark background
                 prop.SetOpacity(1.0)
-                prop.SetEdgeColor(1.0, 1.0, 1.0)
+                prop.SetEdgeColor(
+                    *rgb01(
+                        self._colors.get("high_contrast_edge"),
+                        self.COLOR_DEFAULTS["high_contrast_edge"],
+                    )
+                )
                 prop.SetLineWidth(2.0)
                 prop.SetAmbient(0.35)
                 prop.SetDiffuse(0.9)
@@ -1473,7 +1514,15 @@ class Design3DViewer(VtkFieldViewer):
         if getattr(self, "chk_domain", None) and self.chk_domain.isChecked():
             if self._design_domain is not None:
                 lo, hi = self._design_domain
-                actor = self._wire_box(vtk, lo, hi, scale, (0.78, 0.80, 0.86), 1.2)
+                actor = self._wire_box(
+                    vtk,
+                    lo,
+                    hi,
+                    scale,
+                    rgb01(self._colors.get("domain"), self.COLOR_DEFAULTS["domain"]),
+                    1.2,
+                    self._overlay_opacity,
+                )
                 if actor is not None:
                     self._renderer.AddActor(actor)
                     self._design_actors.append(actor)
@@ -1489,7 +1538,18 @@ class Design3DViewer(VtkFieldViewer):
                 lo = [float(v) for v in nf.start]
                 hi = [float(v) for v in nf.stop]
                 if all(abs(hi[i] - lo[i]) > 1e-12 for i in range(3)):
-                    actor = self._wire_box(vtk, lo, hi, scale, (0.62, 0.18, 0.70), 2.0)
+                    actor = self._wire_box(
+                        vtk,
+                        lo,
+                        hi,
+                        scale,
+                        rgb01(
+                            self._colors.get("nf2ff"),
+                            self.COLOR_DEFAULTS["nf2ff"],
+                        ),
+                        2.0,
+                        self._overlay_opacity,
+                    )
                     if actor is not None:
                         self._renderer.AddActor(actor)
                         self._design_actors.append(actor)
@@ -1518,7 +1578,10 @@ class Design3DViewer(VtkFieldViewer):
                 [lo[i] - pad / scale for i in range(3)],
                 [hi[i] + pad / scale for i in range(3)],
                 scale,
-                (1.0, 0.82, 0.0),
+                rgb01(
+                    self._colors.get("selection"),
+                    self.COLOR_DEFAULTS["selection"],
+                ),
                 3.0,
             )
             if actor is not None:
@@ -1530,7 +1593,16 @@ class Design3DViewer(VtkFieldViewer):
         self._render()
 
     # --------------------------------------------------------------- actors
-    def _wire_box(self, vtk, lo, hi, scale: float, rgb, line_width: float):
+    def _wire_box(
+        self,
+        vtk,
+        lo,
+        hi,
+        scale: float,
+        rgb,
+        line_width: float,
+        opacity: float = 1.0,
+    ):
         try:
             bounds = (
                 float(lo[0]) * scale,
@@ -1554,7 +1626,7 @@ class Design3DViewer(VtkFieldViewer):
             prop.SetRepresentationToWireframe()
             prop.SetColor(*rgb)
             prop.SetLineWidth(float(line_width))
-            prop.SetOpacity(1.0)
+            prop.SetOpacity(max(0.0, min(1.0, float(opacity))))
             return actor
         except (TypeError, ValueError, IndexError):
             return None
@@ -1563,7 +1635,10 @@ class Design3DViewer(VtkFieldViewer):
         lo = [min(start[i], stop[i]) * scale for i in range(3)]
         hi = [max(start[i], stop[i]) * scale for i in range(3)]
         active = bool(getattr(port, "active", True))
-        rgb = (0.95, 0.24, 0.20) if active else (0.58, 0.58, 0.58)
+        rgb = rgb01(
+            self._colors.get("port" if active else "port_inactive"),
+            self.COLOR_DEFAULTS["port" if active else "port_inactive"],
+        )
         try:
             if all(hi[i] - lo[i] <= max(diag * 1e-5, 1e-15) for i in range(3)):
                 # Degenerate line/point port: a small sphere is the only
@@ -1791,27 +1866,33 @@ class Design3DViewer(VtkFieldViewer):
                 om.SetInputConnection(origin_ball.GetOutputPort())
                 oa = vtk.vtkActor()
                 oa.SetMapper(om)
-                oa.GetProperty().SetColor(0.85, 0.85, 0.85)
+                oa.GetProperty().SetColor(
+                    *rgb01(
+                        self._colors.get("axis_origin"),
+                        self.COLOR_DEFAULTS["axis_origin"],
+                    )
+                )
                 self._renderer.AddActor(oa)
                 self._design_actors.append(oa)
+                axis_colors = self._axis_colors()
                 self._add_axis_arrow(
-                    vtk, pos, (1.0, 0.0, 0.0), length, (0.95, 0.28, 0.28), "X",
+                    vtk, pos, (1.0, 0.0, 0.0), length, axis_colors[0], "X",
                     diag, labels, font,
                 )
                 self._add_axis_arrow(
-                    vtk, pos, (0.0, 1.0, 0.0), length, (0.28, 0.88, 0.38), "Y",
+                    vtk, pos, (0.0, 1.0, 0.0), length, axis_colors[1], "Y",
                     diag, labels, font,
                 )
                 self._add_axis_arrow(
-                    vtk, pos, (0.0, 0.0, 1.0), length, (0.40, 0.55, 0.98), "Z",
+                    vtk, pos, (0.0, 0.0, 1.0), length, axis_colors[2], "Z",
                     diag, labels, font,
                 )
                 if self._axes.get("axis_tape", False):
                     unit = self._unit_label_for_m(scale)
                     for axis, direction, rgb in (
-                        (0, (1.0, 0.0, 0.0), (0.95, 0.28, 0.28)),
-                        (1, (0.0, 1.0, 0.0), (0.28, 0.88, 0.38)),
-                        (2, (0.0, 0.0, 1.0), (0.40, 0.55, 0.98)),
+                        (0, (1.0, 0.0, 0.0), axis_colors[0]),
+                        (1, (0.0, 1.0, 0.0), axis_colors[1]),
+                        (2, (0.0, 0.0, 1.0), axis_colors[2]),
                     ):
                         if axis not in self._axis_tape_axes:
                             continue
@@ -1870,14 +1951,15 @@ class Design3DViewer(VtkFieldViewer):
                     ruler_bounds[lo_i] / scale, ruler_bounds[hi_i] / scale
                 )
             font = int(self._axes.get("font", 12))
-            colors = ((0.92, 0.30, 0.30), (0.30, 0.82, 0.35), (0.35, 0.50, 0.95))
+            colors = self._axis_colors()
+            label_color = self._axis_label_color()
             titles = (f"x [{unit}]", f"y [{unit}]", f"z [{unit}]")
             for axis, title, color in zip("XYZ", titles, colors):
                 getattr(cube, f"Set{axis}Title")(title)
                 getattr(cube, f"Set{axis}LabelFormat")("%.4g")
-                getattr(cube, f"Get{axis}AxesLabelProperty")().SetColor(0.9, 0.9, 0.9)
+                getattr(cube, f"Get{axis}AxesLabelProperty")().SetColor(*label_color)
                 getattr(cube, f"Get{axis}AxesLabelProperty")().SetFontSize(font)
-                getattr(cube, f"Get{axis}AxesTitleProperty")().SetColor(0.9, 0.9, 0.9)
+                getattr(cube, f"Get{axis}AxesTitleProperty")().SetColor(*label_color)
                 getattr(cube, f"Get{axis}AxesTitleProperty")().SetFontSize(font)
                 getattr(cube, f"Get{axis}AxesLinesProperty")().SetColor(*color)
             # A planar scene (zero thickness) must not show a z ruler; VTK would
@@ -2306,6 +2388,7 @@ class DesignViewerWindow(QMainWindow):
         self.viewer.set_mesh_color(source.mesh_color())
         self.viewer.set_mesh_opacity(source._mesh_opacity)
         self.viewer.set_high_contrast(source._high_contrast)
+        self.viewer.set_colors(source.colors())
         self.viewer.set_mouse_options(source.mouse_options())
         self.viewer.chk_mesh_plane.setChecked(source.chk_mesh_plane.isChecked())
         idx = self.viewer.cmb_mesh_axis.findText(source.cmb_mesh_axis.currentText())

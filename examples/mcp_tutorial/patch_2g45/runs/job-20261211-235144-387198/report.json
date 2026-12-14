@@ -1,0 +1,77 @@
+{
+  "exit_code": 0,
+  "report": {
+    "verdict": "warning",
+    "headline": "not converged (max timesteps); 2 warning(s)",
+    "trust": "use with care",
+    "exit_code": 0,
+    "converged": false,
+    "facts": {
+      "timestep_s": 2.60053e-13,
+      "timestep_method": "Rennings_1",
+      "nyquist_ts": 699,
+      "nyquist_f_hz": 2750620000.0,
+      "excitation_ts": 300,
+      "excitation_s": 7.8016e-11,
+      "nr_ts": 300,
+      "nr_ts_vs_excitation": 1.0,
+      "cells": "80x59x29",
+      "cells_total": 136880,
+      "operator_bytes": 6570240,
+      "field_bytes": 3285120,
+      "steps": null,
+      "energy_db": null,
+      "speed_mcs": null,
+      "elapsed_s": null,
+      "end_criteria_db": null,
+      "end_criteria_hit": false,
+      "max_ts_reached": true
+    },
+    "findings": [
+      {
+        "severity": "warning",
+        "code": "engine_warning",
+        "message": "WARNING: NF2FF box is only 22.56 from the geometry on zmax (< lambda/4 = 27.25). The reactive near field can overestimate Prad/efficiency � use 'Fit NF2FF to..."
+      },
+      {
+        "severity": "warning",
+        "code": "not_converged",
+        "message": "max timesteps reached before the end criteria — the fields were still changing when the run stopped"
+      }
+    ],
+    "balance": {
+      "band_hz": [
+        2150000000.0,
+        2750000000.0
+      ],
+      "core_hz": [
+        2180000000.0,
+        2720000000.0
+      ],
+      "max_all": 0.18998246181618933,
+      "max_all_f_hz": 2750000000.0,
+      "max_core": 0.18998243542198692,
+      "max_core_f_hz": 2720000000.0,
+      "violations_core": 0,
+      "violations_edge": 0,
+      "match_hz": null,
+      "max_match": 0.0,
+      "max_match_f_hz": null,
+      "worst_rows": []
+    },
+    "match": {
+      "s11_min_db": -7.212875699662437,
+      "s11_min_f_hz": 2150000000.0,
+      "s21_at_target_db": null,
+      "band_10db_hz": null,
+      "target_in_band": false
+    },
+    "sparams_path": "C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\runs\\job-20261211-235144-387198\\sparams\\sparams.json",
+    "sparams_points": 201,
+    "log_path": "C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\runs\\job-20261211-235144-387198\\sim_log.txt",
+    "dft_window_s": 0.0,
+    "dft_resolution_hz": 0.0,
+    "sweep_step_hz": 3000000.0
+  },
+  "text": "==========================================================================\nSIMULATION STATUS\n==========================================================================\nVerdict   : WARNING - not converged (max timesteps); 2 warning(s)\nTrust     : use with care\nRun       : exit 0 | not converged\nEngine    : dt 0.2601 ps (Rennings_1) | Nyquist 699 TS @ 2.751 GHz\n          : cells 80x59x29 = 136880 | operator 6.3 MiB | field 3.1 MiB\n          : excitation 300 TS (0.07802 ns) | max TS = 1.00 x excitation\nResults   : 201 points | 2.15 GHz .. 2.75 GHz\n          : S11 min -7.21 dB @ 2.15 GHz | no -10 dB match in the sweep\n          : passivity max |S|^2 = 0.190 @ 2.75 GHz | in core band 0.190\nFindings  :\n  [WARNING] engine_warning: WARNING: NF2FF box is only 22.56 from the geometry on zmax (< lambda/4 = 27.25). The reactive near field can overestimate Prad/efficiency � use 'Fit NF2FF to...\n  [WARNING] not_converged: max timesteps reached before the end criteria — the fields were still changing when the run stopped\nLog       : C:\\Users\\istra\\Documents\\claude_ps\\VisualOpenEMS\\examples\\mcp_tutorial\\patch_2g45\\runs\\job-20261211-235144-387198\\sim_log.txt\n=========================================================================="
+}

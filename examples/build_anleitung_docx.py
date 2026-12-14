@@ -129,6 +129,23 @@ def _add_table(doc: Document, rows: list[list[str]]) -> None:
             run = p.add_run(val)
             if i == 0:
                 run.bold = True
+
+    # Give the columns sensible relative widths.  Without this, LibreOffice
+    # squeezes unbreakable names such as ``voems_project_patch`` into a
+    # one-character-wide column and wraps them mid-word.
+    table.autofit = False
+    weights = []
+    for j in range(n_cols):
+        longest = max((len(str(r[j])) if j < len(r) else 0) for r in rows)
+        weights.append(max(9, min(longest, 42)))
+    usable = 6.9  # letter width minus the 0.75" margins set above
+    total = float(sum(weights)) or 1.0
+    widths = [usable * weight / total for weight in weights]
+    for j, width in enumerate(widths):
+        table.columns[j].width = Inches(width)
+        for cell in table.columns[j].cells:
+            cell.width = Inches(width)
+
     doc.add_paragraph()
 
 
@@ -208,8 +225,9 @@ def build(md_path: Path | None = None, docx_path: Path | None = None) -> Path:
 
         # Table
         if stripped.startswith("|") and i + 1 < n and re.match(r"^\|[\s\-:|]+\|$", lines[i + 1].strip()):
-            i += 1  # skip separator
-            rows: list[list[str]] = []
+            header = [c.strip() for c in stripped.strip("|").split("|")]
+            i += 2  # keep the header row, skip its separator line
+            rows: list[list[str]] = [header]
             while i < n and lines[i].strip().startswith("|"):
                 cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
                 rows.append(cells)

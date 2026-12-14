@@ -88,6 +88,18 @@ def main() -> int:
     win._sync_project_from_form()
     assert win.project.sim.max_timesteps == 50_000
 
+    # Pre-run advisor mode is persisted and mirrored into the panel
+    assert win.sim_params.cmb_run_check.currentData() == "ask"
+    win.sim_params.cmb_run_check.setCurrentIndex(
+        win.sim_params.cmb_run_check.findData("warn")
+    )
+    win._sync_project_from_form()
+    assert win.project.sim.run_check_mode == "warn"
+    win._set_run_check_mode("abort")
+    assert win.project.sim.run_check_mode == "abort"
+    assert win.sim_params.cmb_run_check.currentData() == "abort"
+    win._set_run_check_mode("ask")
+
     # Independent start/stop frequencies (not forced to f0±fc)
     # Spins show the current display unit (GHz by default) — set display values
     win.spn_start_f.setValue(2.0)
@@ -244,6 +256,241 @@ def main() -> int:
     panel.cmb_nf2ff_box_mode.setCurrentIndex(manual_idx)
     win._sync_project_from_form()
     assert win.project.nf2ff.box_mode == "manual"
+
+    # Pre-run check integration: Repair raises NrTS without touching the mesh
+    from app.ui import run_check_dialog as _rcd
+
+    class _FakeRunCheckDialog:
+        choice = "repair"
+        remember_warn = False
+
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 1
+
+    _real_dialog = _rcd.RunCheckDialog
+    _rcd.RunCheckDialog = _FakeRunCheckDialog
+    try:
+        win.project.sim.run_check_mode = "ask"
+        win.project.sim.max_timesteps = 1_000
+        win.sim_params.spn_max_ts.setValue(1_000)
+        assert win._preflight_run_checks() is True
+        assert win.project.sim.max_timesteps >= 150_000
+    finally:
+        _rcd.RunCheckDialog = _real_dialog
+
+    # Continue and Abort must leave every setting untouched.
+    def _fake_with_choice(choice: str):
+        class _FakeChoice:
+            remember_warn = False
+
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def exec(self) -> int:
+                return 1
+
+        _FakeChoice.choice = choice
+        return _FakeChoice
+
+    for choice, expected in (("continue", True), ("abort", False)):
+        before_ts = 1_000
+        before_start = list(win.project.nf2ff.start)
+        before_stop = list(win.project.nf2ff.stop)
+        before_center = list(win.project.nf2ff.center)
+        win.project.sim.max_timesteps = before_ts
+        _rcd.RunCheckDialog = _fake_with_choice(choice)
+        try:
+            assert win._preflight_run_checks() is expected, choice
+        finally:
+            _rcd.RunCheckDialog = _real_dialog
+        assert win.project.sim.max_timesteps == before_ts, choice
+        assert win.project.nf2ff.start == before_start, choice
+        assert win.project.nf2ff.stop == before_stop, choice
+        assert win.project.nf2ff.center == before_center, choice
+
+    # The real dialog shows the exact plan and defaults to a non-mutating
+    # action (Continue), not to "Apply fixes".
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from app.simulation.run_checks import RunCheckResult, RunIssue
+
+    plan = ["NF2FF box [-1, -1, -1] .. [1, 1, 1] mm -> [0, 0, 0] .. [12, 12, 4] mm"]
+    demo = RunCheckResult(
+        issues=[
+            RunIssue(
+                code="nf2ff_box_cuts_geometry",
+                severity="warning",
+                title="NF2FF box cuts into the geometry",
+                detail="demo",
+                fixable=True,
+                fix_label="Fit the NF2FF box to the geometry",
+            )
+        ]
+    )
+    dlg = _real_dialog(demo, win, repair_plan=plan)
+    assert dlg.repair_plan == plan
+    assert any(
+        "NF2FF box" in lbl.text() and "12, 12, 4" in lbl.text()
+        for lbl in dlg.findChildren(QLabel)
+    )
+    buttons = {btn.text(): btn for btn in dlg.findChildren(QPushButton)}
+    assert buttons["Continue anyway"].isDefault()
+    assert not buttons["Apply fixes and continue"].isDefault()
+    dlg.close()
+
+    # MCP is off by default, and an active bridge is unmistakable in the GUI.
+    import tempfile
+
+    from app.ui.gui_bridge import GuiBridgeServer
+
+    assert win.settings.mcp_enabled is False
+    assert win._mcp_bridge_active() is False
+    assert win.lbl_mcp.isVisible() is False
+    assert "[MCP ACTIVE]" not in win.windowTitle()
+    # The gated start method refuses both the default-off state and headless
+    # (offscreen) launches, so a test run never publishes a live endpoint.
+    assert win._start_mcp_bridge() is False
+    win.settings.mcp_enabled = True
+    assert win._start_mcp_bridge() is False
+    win.settings.mcp_enabled = False
+    win._update_mcp_indicator()
+    with tempfile.TemporaryDirectory(prefix="voems_mcp_badge_") as tmp:
+        server = GuiBridgeServer(win, discovery_file=Path(tmp) / "bridge.json")
+        assert server.start(), server.error
+        win._mcp_bridge = server
+        win._update_mcp_indicator()
+        assert win._mcp_bridge_active() is True
+        assert win.lbl_mcp.isVisible() is True
+        assert "MCP ACTIVE" in win.lbl_mcp.text()
+        assert "[MCP ACTIVE]" in win.windowTitle()
+        assert "ACTIVE" in win.act_mcp_status.text()
+        server.stop()
+        win._mcp_bridge = None
+        win._update_mcp_indicator()
+        assert win.lbl_mcp.isVisible() is False
+        assert "[MCP ACTIVE]" not in win.windowTitle()
+        assert "off" in win.act_mcp_status.text()
+
+    # VTK viewer colours: all three palettes apply live and reset.
+    from app.viewer_colors import (
+        DEFAULT_ANTENNA_VTK_COLORS,
+        DEFAULT_DESIGN_COLORS,
+        DEFAULT_FIELD_COLORS,
+    )
+    from app.ui.viewer_colors_dialog import ViewerColorsDialog
+
+    assert win.vtk_viewer.colors()["background"] == DEFAULT_FIELD_COLORS["background"]
+    assert win.design_viewer.colors()["background"] == DEFAULT_DESIGN_COLORS["background"]
+    assert (
+        win.antenna_viewer.colors()["background_top"]
+        == DEFAULT_ANTENNA_VTK_COLORS["background_top"]
+    )
+    custom = {
+        "field": {
+            "background": "#112233",
+            "axis_x": "#445566",
+            "geometry_opacity": 33.0,
+            "surface_transparency": 25.0,
+        },
+        "design": {
+            "background": "#223344",
+            "selection": "#778899",
+            "geometry_opacity": 66.0,
+            "overlay_transparency": 20.0,
+        },
+        "antenna": {
+            "background_top": "#334455",
+            "peak": "#aabbcc",
+            "surface_opacity": 90.0,
+            "wireframe_transparency": 50.0,
+        },
+        "mesh": {
+            "colors": {"grid": "#010203", "critical": "#040506"},
+            "critical_threshold": 10.0,
+            "design_mesh_color": "#abcdef",
+            "design_mesh_opacity": 40.0,
+        },
+    }
+    win._apply_viewer_color_schemes(custom, persist=True)
+    assert win.vtk_viewer.colors()["background"] == "#112233"
+    assert win.vtk_viewer.colors()["axis_x"] == "#445566"
+    assert win.vtk_viewer.colors()["geometry_opacity"] == 33.0
+    assert win.vtk_viewer.colors()["surface_transparency"] == 25.0
+    assert win.vtk_viewer.sld_geom.value() == 33
+    assert win.design_viewer.colors()["selection"] == "#778899"
+    assert win.design_viewer.colors()["geometry_opacity"] == 66.0
+    assert win.design_viewer.sld_geom.value() == 66
+    assert win.antenna_viewer.colors()["peak"] == "#aabbcc"
+    assert win.antenna_viewer.colors()["surface_opacity"] == 90.0
+    assert win.mesh_viewer.colors()["grid"] == "#010203"
+    assert win.mesh_viewer.critical_threshold() == 10.0
+    assert win.design_viewer.mesh_color() == "#abcdef"
+    assert abs(win.design_viewer.mesh_opacity() - 0.40) < 1e-9
+    assert win.settings.field_viewer_colors == custom["field"]
+    assert win.settings.design_viewer_colors == custom["design"]
+    assert win.settings.antenna_vtk_colors == custom["antenna"]
+    assert win.settings.mesh_viewer_colors == custom["mesh"]["colors"]
+    assert win.settings.mesh_critical_min_penalty == 10.0
+    assert win.settings.design_mesh_color == "#abcdef"
+    assert abs(win.settings.design_mesh_opacity - 0.40) < 1e-9
+    dlg = ViewerColorsDialog(
+        win,
+        group="field",
+        field_colors=win.vtk_viewer.colors(),
+    )
+    assert dlg.windowTitle() == "Field Viewer colours"
+    assert dlg.values()["field"]["background"] == "#112233"
+    assert dlg.values()["field"]["geometry_opacity"] == 33.0
+    assert "design" not in dlg.values()
+    dlg.close()
+    dlg_design = ViewerColorsDialog(
+        win,
+        group="design",
+        design_colors=win.design_viewer.colors(),
+    )
+    assert dlg_design.windowTitle() == "3D Design colours"
+    assert dlg_design.values()["design"]["overlay_transparency"] == 20.0
+    dlg_design.close()
+    dlg_antenna = ViewerColorsDialog(
+        win,
+        group="antenna",
+        antenna_colors=win.antenna_viewer.colors(),
+    )
+    assert dlg_antenna.windowTitle() == "Antenna 3D colours"
+    assert dlg_antenna.values()["antenna"]["wireframe_transparency"] == 50.0
+    dlg_antenna.close()
+    dlg_mesh = ViewerColorsDialog(
+        win,
+        group="mesh",
+        mesh_colors=win.mesh_viewer.colors(),
+        critical_threshold=win.mesh_viewer.critical_threshold(),
+        design_mesh_color=win.design_viewer.mesh_color(),
+        design_mesh_opacity=win.design_viewer.mesh_opacity() * 100.0,
+    )
+    assert dlg_mesh.windowTitle() == "Mesh-Viewer colours"
+    assert dlg_mesh.values()["mesh"]["colors"]["grid"] == "#010203"
+    assert dlg_mesh.values()["mesh"]["critical_threshold"] == 10.0
+    assert dlg_mesh.values()["mesh"]["design_mesh_opacity"] == 40.0
+    dlg_mesh.close()
+    win._apply_viewer_color_schemes(
+        {
+            "field": {},
+            "design": {},
+            "antenna": {},
+            "mesh": {
+                "colors": {},
+                "critical_threshold": 1.0,
+                "design_mesh_color": "#ffffff",
+                "design_mesh_opacity": 25.0,
+            },
+        },
+        persist=True,
+    )
+    assert win.vtk_viewer.colors()["background"] == DEFAULT_FIELD_COLORS["background"]
+    assert win.design_viewer.colors()["background"] == DEFAULT_DESIGN_COLORS["background"]
 
     win.close()
     print("SIM PARAMS OK", tabs, tab_labels)

@@ -1,0 +1,25 @@
+# Optional Model Context Protocol server for VisualopenEMS (prototype).
+#
+# Keep it in its own environment so the MCP SDK's dependency versions do not
+# disturb the WinPython/desktop-app environment:
+#
+#   python -m venv .venv-mcp
+#   .venv-mcp\Scripts\python -m pip install -r requirements-mcp.txt
+#
+# Template creation and level="build" mesh validation additionally need the
+# local openEMS/CSXCAD wheels and easyMesh:
+#
+#   .venv-mcp\Scripts\python -m pip install ^
+#     C:\openEMS\python\CSXCAD-0.6.3-cp311-cp311-win_amd64.whl ^
+#     C:\openEMS\python\openEMS-0.0.36-cp311-cp311-win_amd64.whl
+#   .venv-mcp\Scripts\python -m pip install .\third_party\easyMesh4openEMS
+#
+# For the test suite:
+#   .venv-mcp\Scripts\python -m pip install pytest
+
+mcp>=1.30,<2
+numpy>=1.26
+h5py>=3.7
+shapely>=2.0
+matplotlib>=3.8
+gerbonara==1.5.0

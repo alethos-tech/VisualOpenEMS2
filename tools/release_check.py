@@ -53,6 +53,7 @@ CRITICAL_SMOKES = (
     ("mainwindow_sparam_smoke.py", "MainWindow layout / log splitter"),
     ("tree_focus_smoke.py", "tree selection focuses the slice"),
     ("sparam_q_smoke.py", "S-parameter resonances / loaded Q table"),
+    ("ai_addon_gate_smoke.py", "base GUI without the optional AI add-on"),
 )
 
 #: Deliberately not in the gate until its port-placement expectations are
@@ -60,6 +61,23 @@ CRITICAL_SMOKES = (
 LEGACY_SMOKES = {
     "mesh_port_place_smoke.py": "legacy port-placement smoke (dialog refactor)",
 }
+
+#: Optional AI add-on files; the base EXE must not contain them.
+AI_APP_PATHS = {
+    "app/ai",
+    "app/ui/ai_panel.py",
+    "app/ui/ai_settings_dialog.py",
+    "app/ui/project_generator.py",
+    "app/ui/project_patch_dialog.py",
+}
+
+
+def is_ai_path(relative: str) -> bool:
+    normalized = relative.replace("\\", "/")
+    return (
+        normalized in AI_APP_PATHS
+        or normalized.startswith("app/ai/")
+    )
 
 
 class GateError(RuntimeError):
@@ -216,10 +234,16 @@ def exe_checks(
 
         archive = CArchiveReader(str(exe))
         entries = {name.replace("\\", "/"): name for name in archive.toc}
+        leaked = sorted(name for name in entries if is_ai_path(name))
+        if leaked:
+            failures.append(
+                "base EXE contains AI add-on modules: " + ", ".join(leaked[:6])
+            )
         expected = [
             path
             for path in (ROOT / "app").rglob("*.py")
             if "__pycache__" not in path.parts
+            and not is_ai_path(path.relative_to(ROOT).as_posix())
         ]
         expected += [
             ROOT / "assets" / "app_icon.ico",
@@ -254,6 +278,7 @@ def asset_checks(version: str, failures: list[str]) -> None:
         DIST / "VisualopenEMS.exe.sha256",
         DIST / f"VisualopenEMS_Help_v{version}.zip",
         DIST / f"VisualopenEMS_Tutorials_v{version}.zip",
+        DIST / f"VisualopenEMS_AI_v{version}.zip",
         DIST / "SHA256SUMS.txt",
     ]
     for path in expected:

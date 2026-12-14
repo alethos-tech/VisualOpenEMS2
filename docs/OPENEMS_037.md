@@ -1,6 +1,6 @@
-﻿# openEMS 0.37 side-by-side with VisualopenEMS
+# openEMS 0.37 side-by-side with VisualopenEMS
 
-**Status:** VisualopenEMS 0.14.0 (2026-12-06)
+**Status:** VisualopenEMS 0.24.3 (2026-12-13)
 
 **Scope:** Windows 10/11 x64 with the prebuilt `VisualopenEMS.exe`.
 
@@ -9,7 +9,7 @@ preview; simulations run with openEMS 0.37.0 from a separate Python 3.13
 environment. **No separate 0.0.36 installation is required for the GUI.**
 
 This page is the detailed installation guide. It is linked from the README,
-the German/English user guides and the v0.14.0 release.
+the German/English user guides and the v0.24.3 release.
 
 ---
 
@@ -24,7 +24,7 @@ VisualopenEMS always uses **two environments**:
 
 The GUI is built with Python 3.11 and carries its own openEMS 0.0.36. The
 **simulation script is a separate process** started with the interpreter chosen
-in **Settings → Paths → Simulation Python**. That interpreter can be the 0.37
+in **Settings â†’ Paths â†’ Simulation Python**. That interpreter can be the 0.37
 environment without touching the GUI's internal 0.36.
 
 **Consequence:** with the prebuilt EXE you do **not** need `C:\openEMS` or a
@@ -39,9 +39,9 @@ below. The GUI starts and builds the CSX with its embedded 0.36 either way.
 
 | Component | Python | openEMS / CSXCAD | Status |
 |---|---|---|---|
-| GUI EXE 0.14.0 (current) | **3.11.5** (bundled) | **0.0.36 / 0.6.3** | current; docs separate, MP4 needs system FFmpeg |
+| GUI EXE 0.24.3 (current) | **3.11.5** (bundled) | **0.0.36 / 0.6.3** | current; docs separate, MP4 needs system FFmpeg |
 | GUI from source (Windows) | **3.11** | 0.0.36 / 0.6.3 | supported |
-| GUI from source (Linux) | **3.10–3.12**, 3.11 recommended; 3.12 with bindings built for it | 0.0.36/0.6.3 or 0.37/0.7.0 | supported; see [LINUX.md](LINUX.md) |
+| GUI from source (Linux) | **3.10â€“3.12**, 3.11 recommended; 3.12 with bindings built for it | 0.0.36/0.6.3 or 0.37/0.7.0 | supported; see [LINUX.md](LINUX.md) |
 | Simulation with 0.36 | **3.11** | 0.0.36 / 0.6.3 | supported, fallback |
 | Simulation with 0.37 | **3.13** (validated) | **0.37.0 / 0.7.0** | recommended |
 | P0 toolkit | 3.13 with 0.37; 3.11 with 0.36 | both | supported |
@@ -54,7 +54,7 @@ Notes:
 - **Python 3.14** wheels exist for openEMS 0.37, but the validated and
   documented environment is 3.13.
 - The Windows GUI release target is Python 3.11. The Linux source install
-  supports 3.10–3.12 (3.11 recommended, 3.12 with openEMS bindings built for
+  supports 3.10â€“3.12 (3.11 recommended, 3.12 with openEMS bindings built for
   that interpreter); see [LINUX.md](LINUX.md).
 - Do **not** install openEMS 0.37 into the GUI's Python 3.11 runtime. The GUI's
   0.36 and the external 0.37 environment stay separate.
@@ -68,7 +68,7 @@ Notes:
 | Requirement | Notes |
 |---|---|
 | Windows 10/11 x64 | the prebuilt EXE is Windows x64 |
-| VisualopenEMS **0.14.0** | [release](https://github.com/istra711/VisualOpenEMS/releases/tag/v0.14.0); 0.12.6 was documentation-only |
+| VisualopenEMS **0.24.3** | [release](https://github.com/istra711/VisualOpenEMS/releases/tag/v0.24.3); 0.12.6 was documentation-only |
 | Python **3.13 x64** | required by the official openEMS 0.37 Windows wheels (`cp313`) |
 | openEMS **0.37.0** + CSXCAD **0.7.0** | Windows x64, CPython 3.13 wheels, from [openems.de](https://openems.de/) |
 | Simulation dependencies | `numpy`, `scipy`, `h5py`, `matplotlib`, `scikit-rf` |
@@ -76,7 +76,7 @@ Notes:
 | FFmpeg (optional) | only for MP4 export; `ffmpeg.exe` on `PATH` (or `IMAGEIO_FFMPEG_EXE`). GIF export needs none |
 
 The 0.37 package also contains native DLLs (`openEMS.dll`, `CSXCAD.dll`,
-`nf2ff.dll`, …). They stay in the 0.37 installation folder; the steps below make
+`nf2ff.dll`, â€¦). They stay in the 0.37 installation folder; the steps below make
 them visible only to the 0.37 venv.
 
 ---
@@ -84,11 +84,11 @@ them visible only to the 0.37 venv.
 ## 3. Install the GUI
 
 1. Download `VisualopenEMS.exe` from the
-   [v0.14.0 release](https://github.com/istra711/VisualOpenEMS/releases/tag/v0.14.0).
+   [v0.24.3 release](https://github.com/istra711/VisualOpenEMS/releases/tag/v0.24.3).
 2. Verify the SHA-256:
 
    ```text
-   6F173AA39FFF279EE0EEF66F9C90C2A31C1BF8D04E6A12E97414B3F7E0761D6D
+   9F5C99F85C342E3DE2573158F96CB7B99306A551E8414AD335A08CEEF9A150A0
    ```
 
    In PowerShell:
@@ -178,7 +178,7 @@ Why:
 | `numpy`, `scipy` | openEMS/CSXCAD arrays and numerics |
 | `h5py` | reading/writing field and NF2FF HDF5 data |
 | `matplotlib` | S-parameter/NF2FF PNGs in the headless post-processing |
-| `scikit-rf` | Touchstone export (`.s1p`, `.s2p`, …) |
+| `scikit-rf` | Touchstone export (`.s1p`, `.s2p`, â€¦) |
 
 This is the **simulation** subset. Do not install the GUI's full
 `requirements.txt` into this venv; the GUI's PySide6/VTK stack belongs to the
@@ -209,7 +209,7 @@ use.
 ## 6. Make the 0.37 DLLs visible to the venv
 
 The Python wheels need the native DLLs from the 0.37 installation. The GUI's
-runner already prepends **Settings → Paths → openEMS root** to `PATH` for the
+runner already prepends **Settings â†’ Paths â†’ openEMS root** to `PATH` for the
 generated script. In addition, CSXCAD locates its installation through
 `CSXCAD_INSTALL_PATH`. The robust, per-venv solution is a `sitecustomize.py`
 that is imported automatically by this venv only:
@@ -247,7 +247,7 @@ affect an existing 0.0.36 installation used by another application.
 
 ## 7. Configure the GUI
 
-Start `VisualopenEMS.exe` and open **Tools → Settings… → Paths**.
+Start `VisualopenEMS.exe` and open **Tools â†’ Settingsâ€¦ â†’ Paths**.
 
 | Field | Value for this example | Meaning |
 |---|---|---|
@@ -258,16 +258,16 @@ Start `VisualopenEMS.exe` and open **Tools → Settings… → Paths**.
 Both paths must belong to the **same** 0.37 installation. A common mistake is
 to select the 0.37 Python but leave `openEMS root` at `C:\openEMS` (0.0.36).
 
-**New in 0.13.14:** **Settings → Simulation engine…** detects a 0.37
+**New in 0.13.14:** **Settings â†’ Simulation engineâ€¦** detects a 0.37
 installation, shows the active engine and can switch both paths together with
 one click. The active engine and the 0.37 recommendation are also shown by
-**Check simulation environment…**. The benchmark basis is
-[`P0-ENGINE-COMPARISON.md`](P0-ENGINE-COMPARISON.md): 0.37 was 1.66× faster on
-the patch antenna, 2.09× on the Wilkinson divider and 1.82× on the hairpin
+**Check simulation environmentâ€¦**. The benchmark basis is
+[`P0-ENGINE-COMPARISON.md`](P0-ENGINE-COMPARISON.md): 0.37 was 1.66Ã— faster on
+the patch antenna, 2.09Ã— on the Wilkinson divider and 1.82Ã— on the hairpin
 filter, with S-parameters within the mesh resolution. **0.0.36 remains the
 fallback.**
 
-Click **Check simulation environment…** to run a real import probe. It reports:
+Click **Check simulation environmentâ€¦** to run a real import probe. It reports:
 
 - the Python version,
 - the openEMS and CSXCAD versions,
@@ -282,10 +282,10 @@ EXE (or in the source tree). No project file needs to change.
 
 ## 8. First simulation with 0.37
 
-1. Open an existing project or load a small preset, e.g. **Presets → Patch
+1. Open an existing project or load a small preset, e.g. **Presets â†’ Patch
    antenna 2.45 GHz**.
-2. **Mesh → Build CSX + Mesh + Validate**.
-3. **Simulation → Run Simulation**.
+2. **Mesh â†’ Build CSX + Mesh + Validate**.
+3. **Simulation â†’ Run Simulation**.
 4. Open the **Log** tab and check the version line:
 
    ```text
@@ -306,7 +306,7 @@ new run until you change the paths again.
 
 ## 9. Switching back to 0.36
 
-You do not have to uninstall anything. In **Settings → Paths** set:
+You do not have to uninstall anything. In **Settings â†’ Paths** set:
 
 | Field | 0.36 value |
 |---|---|
@@ -330,7 +330,7 @@ an **external 0.36 simulation** requires the 0.36 Python environment; the
 | `ModuleNotFoundError: No module named 'skrf'` | missing Touchstone dependency | `...\python.exe -m pip install scikit-rf` |
 | `ModuleNotFoundError: No module named 'matplotlib'` | missing post-processing dependency | `...\python.exe -m pip install matplotlib` |
 | `ERROR: ... is not a supported wheel on this platform` | wheel is not `cp313`/`win_amd64` | download the Python 3.13 x64 wheel |
-| Log still says `v0.0.36` | wrong interpreter or settings not saved | verify Settings → Paths, restart the GUI |
+| Log still says `v0.0.36` | wrong interpreter or settings not saved | verify Settings â†’ Paths, restart the GUI |
 | `Simulation python not found` | path typo or venv deleted | browse to the venv's `python.exe` |
 | GUI starts but no simulation | work dir not writable | choose a folder under your user profile |
 | S-parameters/NF2FF differ slightly from 0.36 | different timestep/mesh behaviour | expected; compare on the same mesh |
@@ -363,24 +363,24 @@ packages stay first.
 
 ## 12. Installation checklist
 
-- [ ] `VisualopenEMS.exe` 0.14.0 downloaded and SHA-256 verified
+- [ ] `VisualopenEMS.exe` 0.24.3 downloaded and SHA-256 verified
 - [ ] Python 3.13 x64 installed (`py -3.13 --version`)
 - [ ] `C:\openEMS-0.37\venv313` created
 - [ ] openEMS 0.37.0 and CSXCAD 0.7.0 `cp313` wheels installed
 - [ ] `numpy scipy h5py matplotlib scikit-rf` installed in the venv
 - [ ] `sitecustomize.py` points at the 0.37 folder
 - [ ] `import openEMS, CSXCAD` prints `0.37.0 0.7.0`
-- [ ] GUI **Settings → Paths** set to the 0.37 root and venv Python
-- [ ] **Settings → Simulation engine…** detects 0.37 (or the paths are set manually)
+- [ ] GUI **Settings â†’ Paths** set to the 0.37 root and venv Python
+- [ ] **Settings â†’ Simulation engineâ€¦** detects 0.37 (or the paths are set manually)
 - [ ] Build Mesh + Run shows `| openEMS 64bit -- version v0.37.0`
 
 ---
 
 ## Related documents
 
-- [README — Requirements and installation](../README.md#requirements)
-- [German guide — section 3.1](ANLEITUNG_DE.md#31-openems-0036-und-037-side-by-side)
-- [English guide — section 3.1](ANLEITUNG_EN.md#31-openems-0036-and-037-side-by-side)
+- [README â€” Requirements and installation](../README.md#requirements)
+- [German guide â€” section 3.1](ANLEITUNG_DE.md#31-openems-0036-und-037-side-by-side)
+- [English guide â€” section 3.1](ANLEITUNG_EN.md#31-openems-0036-and-037-side-by-side)
 - [Linux guide](LINUX.md)
 - [Engine comparison: 0.37 vs 0.0.36](P0-ENGINE-COMPARISON.md)
 - [Resonance / Q method in the S-Parameter viewer](RESONANCE_Q.md)

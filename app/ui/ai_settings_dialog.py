@@ -23,20 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ai.backend import (
-    DEFAULT_CLAUDE_MODEL,
-    anthropic_sdk_installed,
-    describe_error,
-    resolve_model,
-)
-from app.ai.credentials import (
-    credential_source,
-    default_key_file,
-    forget_api_key,
-    key_file_path,
-    read_key_file,
-    save_api_key,
-)
+from app.ai.backend import OpenCodeBackend
 from app.settings import AppSettings
 from app.ui.tab_help import show_tab_help
 
@@ -61,73 +48,30 @@ class AiSettingsDialog(QDialog):
         form = QFormLayout()
         self.cmb_provider = QComboBox()
         self.cmb_provider.addItem("Offline only (deterministic diagnosis)", "offline")
-        self.cmb_provider.addItem("Claude (Anthropic API)", "claude")
+        self.cmb_provider.addItem("OpenCode CLI (existing subscription)", "opencode")
         index = self.cmb_provider.findData(str(settings.ai_provider or "offline"))
         self.cmb_provider.setCurrentIndex(index if index >= 0 else 0)
         self.cmb_provider.setToolTip(
             "Offline mode still shows all deterministic findings and safe fixes, "
-            "but does not ask a language model and sends nothing.\n"
-            "Claude sends the prompt shown in 'What the AI sees…' to the "
-            "Anthropic API. Claude gets no tools: it cannot read files or run "
-            "commands on this computer.\nPaste an API key below (Save key) or "
-            "sign in with 'ant auth login'; the key is kept in a separate key "
-            "file, never in these settings or in a project."
+            "but does not ask a language model.\n"
+            "OpenCode uses the locally installed CLI and its existing login."
         )
         form.addRow("Provider", self.cmb_provider)
 
-        # Key file: holds the API key outside the application and project
-        # folders. Only its path goes into app_settings.json.
-        self.ed_key_file = QLineEdit(str(getattr(settings, "ai_api_key_file", "") or ""))
-        self.ed_key_file.setPlaceholderText(f"empty = {default_key_file()}")
-        self.ed_key_file.setToolTip(
-            "File (or folder) that holds the Claude API key. Keep it outside "
-            "the VisualopenEMS and project folders so that exporting or sharing "
-            "them never carries the key. Only this path is saved in the settings."
+        self.ed_cmd = QLineEdit(str(settings.ai_opencode_cmd or "opencode"))
+        self.ed_cmd.setPlaceholderText("opencode or full path to opencode.exe")
+        self.ed_cmd.setToolTip(
+            "Command used for 'opencode run'. It must be on PATH or given as a "
+            "full executable path."
         )
-        self.ed_key_file.textChanged.connect(lambda _text: self._refresh_credentials())
-        file_row = QHBoxLayout()
-        file_row.addWidget(self.ed_key_file, 1)
-        self.btn_browse_key = QPushButton("Browse…")
-        self.btn_browse_key.setToolTip("Choose where the key file is kept")
-        self.btn_browse_key.clicked.connect(self._browse_key_file)
-        file_row.addWidget(self.btn_browse_key)
-        form.addRow("Key file", file_row)
-
-        # API key: written to the key file and passed to the SDK directly;
-        # never into app_settings.json, a project, or the environment.
-        self.ed_api_key = QLineEdit()
-        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_api_key.setPlaceholderText("sk-ant-…  (paste, then Save key)")
-        self.ed_api_key.setToolTip(
-            "Anthropic API key from platform.claude.com → API keys.\n"
-            "Save key writes it to the key file above; it is read for each "
-            "request and never placed in the settings, a project or the "
-            "environment."
-        )
-        key_row = QHBoxLayout()
-        key_row.addWidget(self.ed_api_key, 1)
-        self.btn_save_key = QPushButton("Save key")
-        self.btn_save_key.clicked.connect(self._save_key)
-        key_row.addWidget(self.btn_save_key)
-        self.btn_forget_key = QPushButton("Remove")
-        self.btn_forget_key.setToolTip(
-            "Delete the key file (and any ANTHROPIC_API_KEY left by an "
-            "earlier version)"
-        )
-        self.btn_forget_key.clicked.connect(self._forget_key)
-        key_row.addWidget(self.btn_forget_key)
-        form.addRow("Claude API key", key_row)
-        self.lbl_credentials = QLabel()
-        self.lbl_credentials.setWordWrap(True)
-        form.addRow("Credentials", self.lbl_credentials)
-        self._refresh_credentials()
+        form.addRow("OpenCode command", self.ed_cmd)
 
         self.ed_model = QLineEdit(str(settings.ai_model or ""))
         self.ed_model.setPlaceholderText(
-            f"empty = {DEFAULT_CLAUDE_MODEL}, e.g. claude-sonnet-5-5"
+            "empty = OpenCode default, e.g. opencode-go/deepseek-v4.1-flash"
         )
         self.ed_model.setToolTip(
-            f"Optional Claude model ID. Leave empty to use {DEFAULT_CLAUDE_MODEL}."
+            "Optional provider/model ID. Leave empty to use the OpenCode default."
         )
         form.addRow("Model (optional)", self.ed_model)
 
@@ -136,7 +80,8 @@ class AiSettingsDialog(QDialog):
         self.spn_timeout.setSuffix(" s")
         self.spn_timeout.setValue(max(30, int(settings.ai_timeout_s or 180)))
         self.spn_timeout.setToolTip(
-            "The request is stopped when no answer arrives within this time."
+            "The CLI process is stopped when no answer arrives within this time. "
+            "Project generation waits at least 300 s."
         )
         form.addRow("Timeout", self.spn_timeout)
 
@@ -227,11 +172,8 @@ class AiSettingsDialog(QDialog):
         root.addWidget(note)
 
         row = QHBoxLayout()
-        self.btn_test = QPushButton("Test Claude")
-        self.btn_test.setToolTip(
-            "Check the Anthropic SDK, the sign-in and access to the model. "
-            "No project data is sent."
-        )
+        self.btn_test = QPushButton("Test OpenCode")
+        self.btn_test.setToolTip("Check whether the configured command is found")
         self.btn_test.clicked.connect(self._test)
         row.addWidget(self.btn_test)
         self.btn_test_knowledge = QPushButton("Check sources")
@@ -254,66 +196,6 @@ class AiSettingsDialog(QDialog):
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
-
-    def _key_file_setting(self) -> str:
-        return self.ed_key_file.text().strip()
-
-    def _browse_key_file(self) -> None:
-        current = key_file_path(self._key_file_setting())
-        path, _filter = QFileDialog.getSaveFileName(
-            self,
-            "Claude API key file",
-            str(current),
-            "Text files (*.txt);;All files (*)",
-            options=QFileDialog.Option.DontConfirmOverwrite,
-        )
-        if path:
-            self.ed_key_file.setText(path)
-
-    def _refresh_credentials(self) -> None:
-        source = credential_source(key_file=self._key_file_setting())
-        if source:
-            self.lbl_credentials.setText(f"✔ Claude will use: {source}")
-            self.lbl_credentials.setStyleSheet("color: #2e7d32;")
-        else:
-            self.lbl_credentials.setText(
-                "✖ No credentials found: paste an API key above and click "
-                "Save key, or run 'ant auth login'."
-            )
-            self.lbl_credentials.setStyleSheet("color: #c62828;")
-
-    def _save_key(self) -> None:
-        try:
-            message = save_api_key(
-                self.ed_api_key.text(), key_file=self._key_file_setting()
-            )
-        except ValueError as exc:
-            QMessageBox.warning(self, "Claude API key", str(exc))
-            return
-        except OSError as exc:
-            QMessageBox.warning(
-                self, "Claude API key", f"Could not write the key file:\n{exc}"
-            )
-            return
-        self.ed_api_key.clear()
-        # Choosing a key means the user wants Claude, not offline mode.
-        index = self.cmb_provider.findData("claude")
-        if index >= 0:
-            self.cmb_provider.setCurrentIndex(index)
-        self._refresh_credentials()
-        QMessageBox.information(
-            self, "Claude API key",
-            message + "\n\nProvider set to Claude. Click Test Claude to check, "
-            "then Save.",
-        )
-
-    def _forget_key(self) -> None:
-        try:
-            message = forget_api_key(key_file=self._key_file_setting())
-        except OSError as exc:
-            message = f"Removed for this session (registry: {exc})."
-        self._refresh_credentials()
-        QMessageBox.information(self, "Claude API key", message)
 
     def _add_knowledge_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -397,46 +279,27 @@ class AiSettingsDialog(QDialog):
                 "diagnosis and safe fixes without sending data.",
             )
             return
-        if not anthropic_sdk_installed():
+        backend = OpenCodeBackend(self.ed_cmd.text())
+        if backend.is_available():
+            QMessageBox.information(
+                self,
+                "AI assistant",
+                f"OpenCode command found:\n{backend.resolved_command()}",
+            )
+        else:
             QMessageBox.warning(
                 self,
                 "AI assistant",
-                "The Anthropic Python SDK is not installed.\n\n"
-                "Run 'pip install anthropic' in the VisualopenEMS Python "
-                "environment.",
+                f"Command not found:\n{self.ed_cmd.text()}\n\n"
+                "Install OpenCode or enter the full executable path.",
             )
-            return
-        model = resolve_model(self.ed_model.text())
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            import anthropic
-
-            # Only reads the model's metadata: no prompt or project data.
-            key = read_key_file(self._key_file_setting())
-            client = (
-                anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=0)
-                if key
-                else anthropic.Anthropic(timeout=20.0, max_retries=0)
-            )
-            info = client.models.retrieve(model)
-        except Exception as exc:  # noqa: BLE001 - show a readable reason
-            QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "AI assistant", describe_error(exc))
-            return
-        QApplication.restoreOverrideCursor()
-        QMessageBox.information(
-            self,
-            "AI assistant",
-            "Claude is reachable and the sign-in works.\n"
-            f"Model: {getattr(info, 'display_name', '') or model} ({model})",
-        )
 
     def _save(self) -> None:
         self.settings.ai_provider = str(
             self.cmb_provider.currentData() or "offline"
         )
+        self.settings.ai_opencode_cmd = self.ed_cmd.text().strip() or "opencode"
         self.settings.ai_model = self.ed_model.text().strip()
-        self.settings.ai_api_key_file = self._key_file_setting()
         self.settings.ai_timeout_s = int(self.spn_timeout.value())
         self.settings.ai_answer_language = str(
             self.cmb_language.currentData() or "auto"

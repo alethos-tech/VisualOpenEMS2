@@ -141,6 +141,7 @@ class SimParamsPanel(QWidget):
         self.chk_antenna.toggled.connect(self._on_antenna_toggled)
         self.chk_antenna.toggled.connect(self._on_form_edited)
         self.cmb_ant_density.currentIndexChanged.connect(self._on_form_edited)
+        self.cmb_run_check.currentIndexChanged.connect(self._on_form_edited)
         self.spn_ant_pml.valueChanged.connect(self._on_form_edited)
         self.chk_nf2ff_enabled.toggled.connect(self._on_form_edited)
         self.cmb_nf2ff_fast.currentIndexChanged.connect(self._on_form_edited)
@@ -247,6 +248,22 @@ class SimParamsPanel(QWidget):
         self.lbl_ts_suggestion = QLabel("")
         self.lbl_ts_suggestion.setWordWrap(True)
         fconv.addRow("", self.lbl_ts_suggestion)
+        self.cmb_run_check = QComboBox()
+        from app.simulation.run_checks import RUN_CHECK_MODES, run_check_mode_label
+
+        for _mode in RUN_CHECK_MODES:
+            self.cmb_run_check.addItem(run_check_mode_label(_mode), _mode)
+        self.cmb_run_check.setToolTip(
+            "Before Run Simulation, check for conditions that can hide the "
+            "antenna pattern:\n"
+            "too few timesteps, less than three excitation periods, an NF2FF "
+            "box in the reactive near field or an off-centre NF2FF reference.\n"
+            "Ask: show a dialog with Continue / Repair / Abort.\n"
+            "Abort: refuse the run while a problem remains.\n"
+            "Warn: log the warnings and start anyway.\n"
+            "Ignore: skip the check (openEMS still prints its own warnings)."
+        )
+        fconv.addRow("Pre-run checks", self.cmb_run_check)
         fconv.addRow("Threads (numThreads)", self.spn_num_threads)
         inner.addWidget(g_conv)
 
@@ -848,6 +865,11 @@ class SimParamsPanel(QWidget):
         project.sim.end_criteria = float(10.0 ** (float(self.spn_end_criteria.value()) / 10.0))
         project.sim.max_timesteps = int(self.spn_max_ts.value())
         project.sim.num_threads = int(self.spn_num_threads.value())
+        from app.simulation.run_checks import normalize_run_check_mode
+
+        project.sim.run_check_mode = normalize_run_check_mode(
+            self.cmb_run_check.currentData()
+        )
         b: BoundarySpec = project.boundary
         for axis, cb in self.cmb_b.items():
             setattr(b, axis, cb.currentText())  # type: ignore[arg-type]
@@ -985,6 +1007,12 @@ class SimParamsPanel(QWidget):
         )
         self.spn_max_ts.setValue(int(project.sim.max_timesteps or 200_000))
         self.spn_num_threads.setValue(max(0, int(getattr(project.sim, "num_threads", 0) or 0)))
+        from app.simulation.run_checks import normalize_run_check_mode
+
+        _check_idx = self.cmb_run_check.findData(
+            normalize_run_check_mode(getattr(project.sim, "run_check_mode", "ask"))
+        )
+        self.cmb_run_check.setCurrentIndex(max(0, _check_idx))
         b = project.boundary
         for axis, cb in self.cmb_b.items():
             kind = str(getattr(b, axis, "PML"))
@@ -1119,6 +1147,7 @@ class SimParamsPanel(QWidget):
                 f"band grid={self._nf2ff_fast_text(p.nf2ff)}, "
                 f"eval: {self._fmt_eval_freqs(p)}",
                 f"Field dumps    = {'on' if p.sim.field_dumps_enabled else 'off'}",
+                f"Pre-run checks = {self._run_check_text(p.sim)}",
             ]
             if p.patch_params:
                 eff.append(
@@ -1141,6 +1170,12 @@ class SimParamsPanel(QWidget):
         except Exception as e:  # noqa: BLE001 — display only
             self.lbl_computed.setText(f"Computed values unavailable: {e}")
             self.lbl_effective.setText(f"Effective settings unavailable: {e}")
+
+    @staticmethod
+    def _run_check_text(sim) -> str:
+        from app.simulation.run_checks import run_check_mode_label
+
+        return run_check_mode_label(getattr(sim, "run_check_mode", "ask"))
 
     @staticmethod
     def _nf2ff_fast_text(nf) -> str:
