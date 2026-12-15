@@ -12,8 +12,11 @@ Two entry points:
   action in the Mesh Viewer shows the numbers before anything changes.
 * :func:`apply_mesh_repairs` - apply the rules stored on the ``MeshSpec``
   (``mesh_repairs``) and, when ``enforce_min_cellsize`` is on, every remaining
-  cell below the requested minimum. It is called from ``generate_mesh`` so the
-  preview and the generated solver script build exactly the same grid.
+  cell below the requested minimum. Without enforcement it still removes the
+  *slivers* (:func:`remove_slivers`): an automatic line closer than the
+  requested minimum to a fixed line, abruptly smaller than its neighbour. It
+  is called from ``generate_mesh`` so the preview and the generated solver
+  script build exactly the same grid.
 
 Why not simply delete the line? Deleting one line of a graded sequence leaves a
 grading jump (0.048 -> 0.166 mm in the measured filter) that the validator then
@@ -429,6 +432,78 @@ def repair_axis(
     )
 
 
+def remove_slivers(
+    lines: Iterable[float],
+    axis: str,
+    floor: float,
+    fixed: Iterable[float],
+    *,
+    ratio: float = 2.0,
+    max_cell: float = 0.0,
+    max_iter: int = 200,
+) -> list[AxisRepair]:
+    """Repairs for the slivers an automatic line leaves next to a fixed one.
+
+    A sliver is a cell below ``floor`` with one fixed line (geometry, port,
+    manual) and one automatic line, that is also more than ``ratio`` times
+    smaller than the cell on its automatic side - an abrupt cell, not part of
+    a graded run.  Typical source: a regular easyMesh line 0.04 mm from a
+    waveguide wall a later pass put on the grid; that one cell sets the time
+    step of the whole run.  The automatic line is merged away with
+    :func:`repair_axis` (fixed lines are never removed).  Returns the repairs
+    in the order they apply, each on the result of the previous one.
+    """
+    arr = _as_array(lines)
+    fix = _as_array(fixed)
+    floor = float(floor or 0.0)
+    out: list[AxisRepair] = []
+    if arr.size < 3 or fix.size == 0 or floor <= 0.0:
+        return out
+
+    def _is_fixed(v: float) -> bool:
+        return bool(np.min(np.abs(fix - v)) <= _SAME_TOL * max(1.0, abs(v)))
+
+    tried: set[tuple[float, float]] = set()
+    for _ in range(max(1, int(max_iter))):
+        d = np.diff(arr)
+        pick = None
+        for i in np.argsort(d):
+            i = int(i)
+            w = float(d[i])
+            if w >= floor * (1.0 - FLOOR_TOL):
+                break
+            key = (round(float(arr[i]), 9), round(float(arr[i + 1]), 9))
+            if key in tried:
+                continue
+            lo_fixed = _is_fixed(float(arr[i]))
+            hi_fixed = _is_fixed(float(arr[i + 1]))
+            if lo_fixed == hi_fixed:
+                continue  # a genuine gap (both fixed) or easyMesh's own run
+            j = i - 1 if hi_fixed else i + 1  # the cell on the automatic side
+            if j < 0 or j >= d.size:
+                continue  # the automatic line is the domain end
+            if float(d[j]) <= w * ratio * (1.0 + RATIO_TOL):
+                continue  # graded, not abrupt
+            pick = i
+            break
+        if pick is None:
+            break
+        lo, hi = float(arr[pick]), float(arr[pick + 1])
+        tried.add((round(lo, 9), round(hi, 9)))
+        rep = repair_axis(
+            arr, axis, lo, hi,
+            floor=floor, ratio=ratio, max_cell=max_cell,
+            protected=[float(v) for v in fix], expand=1,
+        )
+        if rep is None or not rep.changed or not rep.removed:
+            continue
+        if min_cell(rep.after) < min_cell(arr) * (1.0 - FLOOR_TOL):
+            continue  # never trade one small cell for a smaller one
+        out.append(rep)
+        arr = _as_array(rep.after)
+    return out
+
+
 def _worst_ratio(lines: Sequence[float]) -> float:
     cells = np.diff(np.asarray(lines, dtype=float))
     cells = cells[cells > 0]
@@ -796,8 +871,6 @@ def apply_mesh_repairs(
                 )
             )
 
-    # 3) what is still below the requested minimum is held by manual or
-    # authored lines; say so, since the smallest cell sets the time step
     from app.meshing.coord_diag import requested_min_cellsize
 
     wanted: dict[str, float] = {}
@@ -809,6 +882,41 @@ def apply_mesh_repairs(
         ax: [float(v) for v in ((getattr(mesh, "manual_mesh_lines", None) or {}).get(ax) or [])]
         for ax in _AXES
     }
+
+    # 2b) automatic: an auto line closer than the requested minimum to a fixed
+    # line (geometry, port, manual) is a leftover of the pass that placed the
+    # fixed line, never a feature - drop it and re-space locally (always on)
+    if not floors:
+        parts: list[str] = []
+        for ax in _AXES:
+            floor = wanted.get(ax)
+            fixed = list(prot[ax]) + manual[ax]
+            if not floor or not fixed or lines[ax].size < 3:
+                continue
+            try:
+                reps = remove_slivers(
+                    lines[ax], ax, floor, fixed, ratio=ratio, max_cell=max_cell
+                )
+            except Exception as e:  # noqa: BLE001 - never fail a build on it
+                _say(f"  sliver cleanup skipped on {ax}: {e}")
+                continue
+            if not reps:
+                continue
+            for rep in reps:
+                rep.kind = "sliver"
+                applied.append(rep)
+            apply_repairs(csx, [reps[-1]])  # each repair builds on the previous
+            lines[ax] = np.asarray(reps[-1].after, dtype=float)
+            n = sum(len(r.removed) for r in reps)
+            parts.append(
+                f"{ax} {reps[0].min_before:.4g}->{reps[-1].min_after:.4g} "
+                f"(-{n} line{'s' if n != 1 else ''})"
+            )
+        if parts:
+            _say("  sliver cleanup (min cell): " + ", ".join(parts))
+
+    # 3) what is still below the requested minimum is held by manual or
+    # authored lines; say so, since the smallest cell sets the time step
     held = held_small_cells(lines, wanted, protected=prot, manual=manual)
     for cell in held[:6]:
         hint = (
@@ -915,7 +1023,7 @@ def repair_report(applied: Sequence[Any], unit_m: float = 0.001) -> list[str]:
         hi = float(_get(rep, "hi", 0.0) or 0.0)
         floor = float(_get(rep, "floor", 0.0) or 0.0)
         kind = str(_get(rep, "kind", "") or "")
-        prefix = "PEC interior " if kind == "pec_interior" else ""
+        prefix = {"pec_interior": "PEC interior ", "sliver": "sliver "}.get(kind, "")
         out.append(
             f"  {prefix}{axis}: {lo:.6g}..{hi:.6g} {u} - floor {floor:.6g} {u}"
         )

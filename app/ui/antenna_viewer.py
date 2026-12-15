@@ -1502,6 +1502,15 @@ class AntennaPatternViewer(QWidget):
             return secondary
         return primary
 
+    def _field_fallback_note(self, field: str) -> str:
+        """Title suffix when the 3D plot shows another field than selected."""
+        wanted = "D_dBi" if self.cmb_3d_field.currentText() == "Dmax" else "gain_dBi"
+        if field == wanted:
+            return ""
+        if wanted == "gain_dBi":
+            return " · Gain hidden (efficiency > 1.05), showing Dmax"
+        return " · Dmax unavailable, showing Gain"
+
     def _dbi_window(self) -> tuple[float, float]:
         """Absolute dBi window: slider min .. pattern max of the selected field."""
         lo = self.slider_dbi_min.value() / 10.0
@@ -3299,6 +3308,7 @@ class AntennaPatternViewer(QWidget):
 
         freq_txt = str(self.cmb_freq.currentText()).strip()
         title = f"{field_name} · {freq_txt} · max {data_max:.1f} dBi"
+        title += self._field_fallback_note(field)
         if mode != "db":
             title += f" · r={self.cmb_radius.currentText()}"
         ax.set_title(title, fontsize=9.5, pad=4, color="#20242a")
@@ -3391,6 +3401,12 @@ class AntennaPatternViewer(QWidget):
             window = self.vtk_iren.GetRenderWindow()
             window.SetMultiSamples(0)
             window.AddRenderer(self.vtk_renderer)
+            # Drag-to-rotate: VTK's default style switch starts in joystick
+            # mode (holding the button keeps the pattern spinning).  Wheel,
+            # +/- and the right button are handled in eventFilter.
+            self.vtk_iren.SetInteractorStyle(
+                vtk.vtkInteractorStyleTrackballCamera()
+            )
             self.vtk_iren.Initialize()
             self.vtk_iren.AddObserver(
                 "EndInteractionEvent", self._on_vtk_interaction
@@ -3993,7 +4009,8 @@ class AntennaPatternViewer(QWidget):
         bar.GetLabelTextProperty().SetFontSize(10)
         bar.SetPosition(0.86, 0.10)
         bar.SetPosition2(0.12, 0.72)
-        renderer.AddActor2D(bar)
+        # AddActor2D was removed in VTK 9.7; AddViewProp works in every version.
+        renderer.AddViewProp(bar)
         self.vtk_scalar_bar = bar
 
         # Create the orientation marker once per VTK instance.  A new
@@ -4025,6 +4042,7 @@ class AntennaPatternViewer(QWidget):
         field_name = "Dmax" if field == "D_dBi" else "Gain"
         freq_txt = str(self.cmb_freq.currentText()).strip()
         title = f"{field_name} · {freq_txt} · max {data_max:.1f} dBi"
+        title += self._field_fallback_note(field)
         if mode != "db":
             title += f" · r={self.cmb_radius.currentText()}"
         self.vtk_title.setText(title)

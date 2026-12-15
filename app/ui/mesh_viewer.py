@@ -576,6 +576,10 @@ class MeshGeometryViewer(QWidget):
         #: live domain outline after a boundary/air-margin edit; overrides the
         #: cached CSX area until the next set_csx() rebuild supplies a new one
         self._domain_override = None
+        #: non-empty while the loaded grid predates a Simulation/Mesh
+        #: Parameters Apply (air margin, PML, frequencies ...): the old lines
+        #: are still drawn, so the slice title says "Build Mesh" again
+        self._mesh_outdated_reason = ""
         self._editor_panel = None
         self._split = None
         # port mode (right-click menu): click in a slice -> red dot + dialog
@@ -2374,6 +2378,7 @@ class MeshGeometryViewer(QWidget):
         self._fit_next = False
         # a freshly built CSX already carries the current boundary/air margin
         self._domain_override = None
+        self._mesh_outdated_reason = ""
         try:
             self._recreate_canvases()
             if state is not None:
@@ -2528,6 +2533,28 @@ class MeshGeometryViewer(QWidget):
             self._redraw()
         except Exception as e:  # noqa: BLE001
             print(f"mesh viewer domain update error: {e}")
+
+    def set_mesh_outdated(self, reason: str = "") -> None:
+        """Mark the drawn grid as older than the current parameters.
+
+        The grid lines of the last build stay visible (rebuilding is the
+        user's choice), but the slice title and the info pane say that they
+        no longer match the domain.  ``""`` clears the mark; :meth:`set_csx`
+        clears it too.
+        """
+        reason = str(reason or "")
+        if reason == self._mesh_outdated_reason:
+            return
+        self._mesh_outdated_reason = reason
+        try:
+            self._update_info()
+            self._redraw()
+        except Exception as e:  # noqa: BLE001 — never crash the GUI on redraw
+            print(f"mesh viewer outdated-mark error: {e}")
+
+    @property
+    def mesh_outdated(self) -> bool:
+        return bool(self._mesh_outdated_reason) and self._csx is not None
 
     def set_ports(self, ports: list | None = None) -> None:
         """Update the port overlay in place (after Add/Edit port) and redraw.
@@ -4478,6 +4505,11 @@ class MeshGeometryViewer(QWidget):
             return
         lines: list[str] = []
         lines.append("=== Mesh ===")
+        if self.mesh_outdated:
+            lines.append(
+                f"  OUTDATED: {self._mesh_outdated_reason} changed since the last "
+                "build - the lines below are the old grid. Build Mesh again."
+            )
         mesh = self._grid_mesh()
         from app.meshing.polar import axis_labels
 
@@ -4642,14 +4674,39 @@ class MeshGeometryViewer(QWidget):
         return {"x": np.asarray([]), "y": np.asarray([]), "z": np.asarray([])}
 
     def _grid_area(self):
-        if self._domain_override is not None:
-            return self._domain_override
+        grid = None
         if self._csx is not None:
             try:
-                return get_sim_area(self._csx)
+                grid = get_sim_area(self._csx)
             except Exception:  # noqa: BLE001
-                return None
+                grid = None
+        if self._domain_override is not None:
+            # The override is estimated from geometry + air margin + PML after a
+            # Simulation Parameters edit.  While it still describes the loaded
+            # grid (every face within about one cell) the grid's own extent is
+            # exact; only a real change of the margin/boundary shows the new box.
+            if grid is not None and self._override_matches_grid(grid):
+                return grid
+            return self._domain_override
+        if grid is not None:
+            return grid
         return self._scene_area
+
+    def _override_matches_grid(self, grid) -> bool:
+        try:
+            lo, hi = self._domain_override
+            g = self._csx.GetGrid()
+            for i in range(3):
+                lines = np.asarray(g.GetLines(i), dtype=float)
+                cell = float(np.max(np.diff(lines))) if lines.size > 1 else 0.0
+                tol = 1.5 * cell + 1e-9
+                if abs(float(lo[i]) - float(grid[0][i])) > tol:
+                    return False
+                if abs(float(hi[i]) - float(grid[1][i])) > tol:
+                    return False
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _grid_infos(self) -> list:
         if self._csx is not None:
@@ -4665,13 +4722,46 @@ class MeshGeometryViewer(QWidget):
                 return list(self._scene_infos)
         return list(self._scene_infos)
 
-    @staticmethod
-    def _outside_names(infos, area) -> set[str]:
-        """Names of primitives that stick out of the FDTD domain."""
+    def _outside_names(self, infos, area) -> set[str]:
+        """Names of primitives that stick out of the FDTD domain.
+
+        A symmetry plane cuts the domain on purpose: the mirrored half of the
+        structure lies outside the computed box but is represented by the
+        PEC/PMC wall.  The domain is therefore unfolded about every plane
+        before the test, so only real overflow is reported.
+        """
         try:
-            return {info.name for info, _j, _a, _s in primitives_outside_domain(infos, area)}
+            return {
+                info.name
+                for info, _j, _a, _s in primitives_outside_domain(
+                    infos, self._unfold_symmetry(area)
+                )
+            }
         except Exception:  # noqa: BLE001
             return set()
+
+    def _unfold_symmetry(self, area):
+        """Domain box mirrored about the project's symmetry planes."""
+        if area is None or self._coord_system() != "cartesian":
+            return area
+        boundary = getattr(self._project, "boundary", None)
+        try:
+            from app.meshing.symmetry import AXES, planes
+
+            sym = planes(boundary)
+        except Exception:  # noqa: BLE001
+            return area
+        if not sym:
+            return area
+        lo = [float(v) for v in area[0]]
+        hi = [float(v) for v in area[1]]
+        for ax, (_kind, plane) in sym.items():
+            i = AXES.index(ax)
+            if abs(lo[i] - plane) <= abs(hi[i] - plane):
+                lo[i] = min(lo[i], 2.0 * plane - hi[i])
+            else:
+                hi[i] = max(hi[i], 2.0 * plane - lo[i])
+        return [lo, hi]
 
     @staticmethod
     def _cell_span(mesh: dict, axis_name: str, coord: float) -> float:
@@ -5153,6 +5243,8 @@ class MeshGeometryViewer(QWidget):
         ax.set_xlabel(ax_a + " [mm]")
         ax.set_ylabel(ax_b + " [mm]")
         note = "  [OUTSIDE DOMAIN]" if outside else ""
+        if self.mesh_outdated:
+            note += "  [MESH OUTDATED - Build Mesh]"
         sel = ""
         hl = getattr(self, "_highlight", None) or {}
         if hl.get("boxes") or hl.get("names"):
@@ -5164,7 +5256,7 @@ class MeshGeometryViewer(QWidget):
             )
         ax.set_title(
             f"{view} slice @ {normal}={plane:.4g} mm{note}{sel}",
-            color="red" if outside else "black",
+            color="red" if outside else ("#c45f00" if self.mesh_outdated else "black"),
         )
         # Mesh cells must stay square (1:1) - stretching would misrepresent
         # the physical geometry.

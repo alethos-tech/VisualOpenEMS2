@@ -179,8 +179,25 @@ def domain_box_units(project: Any, primitives: list[dict]) -> tuple[list[float],
         air = [0.0] * 6
     if len(air) != 6:
         air = [0.0] * 6
-    box_lo = [lo[i] - air[2 * i] for i in range(3)]
-    box_hi = [hi[i] + air[2 * i + 1] for i in range(3)]
+    # easyMesh puts the PML cells OUTSIDE the air margin (``PML_8`` appends 8
+    # cells of the max cell size), and openEMS absorbs inside the grid: the
+    # domain the solver uses therefore ends that much further out.  Without
+    # it the outline sat 8 cells inside the grid and the PML lines looked
+    # like mesh outside the domain.
+    pml = [0.0] * 6
+    try:
+        from app.meshing.rules import compute_targets as _ct
+
+        boundary = project.boundary
+        n_pml = int(getattr(boundary, "pml_size", 8) or 0)
+        eff = project.effective_mesh() if hasattr(project, "effective_mesh") else project.mesh
+        cell = float(_ct(eff).max_cell_units)
+        kinds = [boundary.xmin, boundary.xmax, boundary.ymin, boundary.ymax, boundary.zmin, boundary.zmax]
+        pml = [n_pml * cell if str(k).upper().startswith("PML") else 0.0 for k in kinds]
+    except Exception:  # noqa: BLE001 — the outline must not depend on meshing
+        pml = [0.0] * 6
+    box_lo = [lo[i] - air[2 * i] - pml[2 * i] for i in range(3)]
+    box_hi = [hi[i] + air[2 * i + 1] + pml[2 * i + 1] for i in range(3)]
     from app.meshing.symmetry import clip_box
 
     return clip_box(box_lo, box_hi, getattr(project, "boundary", None))
@@ -337,6 +354,57 @@ def nf2ff_required_air_margin_units(targets: Any) -> float:
     """Smallest air margin (geometry → PML) that satisfies the placement rule."""
     geo_min, pml_min = nf2ff_clearance_limits_units(targets)
     return geo_min + pml_min + NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+
+
+#: Stand-off below which the pre-run check reports the NF2FF box as sitting in
+#: the reactive near field (λ/4 at λ_min).  Stricter than the λ/10 floor of the
+#: placement rule: λ/10 still records a usable surface, λ/4 is the recommended
+#: distance, and the fit reaches it whenever the air margin leaves room.
+NF2FF_RECOMMENDED_CLEARANCE_LAMBDA = 0.25
+
+
+def nf2ff_air_margin_advice(mesh: Any, sim: Any, targets: Any) -> dict:
+    """What it takes to give the fitted NF2FF box a λ/4 geometry clearance.
+
+    Returns ``{"clearance", "air_margin"}`` in drawing units (the λ/4 target
+    and the smallest air margin that lets the fit reach it: λ/4 + λ/4 to the
+    PML + snap slack), plus ``"antenna_pml_lambda"`` — the Antenna-mode "PML
+    distance" factor (× λ at f_start, rounded up to 0.05) that yields that air
+    margin — and ``"text"``, a one-line instruction naming the GUI field.
+    """
+    import math
+
+    from app.meshing.rules import wavelength_m
+
+    lam = float(targets.lambda_min_units)
+    clearance = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * lam
+    _geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    slack = NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+    air = clearance + pml_min + slack
+    f_lo = min(float(mesh.start_frequency or 0.0), float(mesh.stop_frequency or 0.0))
+    if f_lo <= 0.0:
+        f_lo = float(targets.f_max_hz)
+    lam_start = wavelength_m(f_lo, 1.0) / float(targets.unit_m)
+    factor = math.ceil(air / lam_start * 20.0 - 1e-9) / 20.0 if lam_start > 0 else 0.0
+    if getattr(sim, "antenna_mode", False):
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Antenna "
+            f"simulation -> PML distance >= {factor:.2f} x lambda (air margin "
+            f">= {air:.4g}), Apply, Build Mesh, then Fit NF2FF"
+        )
+    else:
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Boundary "
+            "conditions -> untick 'Air margin auto' and set the air margin "
+            f">= {air:.4g} (or Antenna simulation mode with PML distance >= "
+            f"{factor:.2f} x lambda), Apply, Build Mesh, then Fit NF2FF"
+        )
+    return {
+        "clearance": clearance,
+        "air_margin": air,
+        "antenna_pml_lambda": factor,
+        "text": text,
+    }
 
 
 def nf2ff_pml_clearance_units(
