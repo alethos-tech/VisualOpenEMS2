@@ -1,0 +1,99 @@
+{
+  "format": "solidcraft-openems-v1",
+  "schema_version": 1,
+  "source": {
+    "design": "primitives.sc",
+    "solidcraft_version": "0.53.0",
+    "import_id": "primitives-001"
+  },
+  "units": {
+    "geometry": "mm",
+    "frequency": "Hz"
+  },
+  "parameters": {
+    "substrate_h": 1.6
+  },
+  "materials": [
+    {
+      "name": "PEC",
+      "source": ["Aluminum"],
+      "kind": "pec"
+    },
+    {
+      "name": "FR4",
+      "source": ["FR4"],
+      "kind": "dielectric",
+      "epsilon": 4.4,
+      "tand": 0.02
+    }
+  ],
+  "geometry": {
+    "mode": "primitive"
+  },
+  "bodies": [
+    {
+      "name": "Substrate",
+      "material": "FR4",
+      "representation": "solid",
+      "primitive": {
+        "kind": "box",
+        "start": [0.0, 0.0, 0.0],
+        "stop": [60.0, 20.0, 1.6]
+      }
+    },
+    {
+      "name": "Probe",
+      "material": "PEC",
+      "representation": "solid",
+      "primitive": {
+        "kind": "cylinder",
+        "start": [30.0, 10.0, 0.0],
+        "stop": [30.0, 10.0, 12.0],
+        "radius": 0.65
+      }
+    },
+    {
+      "name": "Ball",
+      "material": "PEC",
+      "representation": "solid",
+      "primitive": {
+        "kind": "sphere",
+        "center": [45.0, 10.0, 8.0],
+        "radius": 4.0
+      }
+    },
+    {
+      "name": "PolygonSheet",
+      "material": "PEC",
+      "representation": "sheet",
+      "primitive": {
+        "kind": "polygon",
+        "axis": "z",
+        "coord": 1.6,
+        "points": [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [0.0, 4.0]],
+        "length": 0.0
+      }
+    }
+  ],
+  "ports": [
+    {
+      "name": "p1",
+      "type": "lumped",
+      "start": [30.0, 10.0, 1.6],
+      "stop": [30.0, 10.0, 0.0],
+      "direction": "z",
+      "resistance": 50.0,
+      "excite": true
+    }
+  ],
+  "frequency": {
+    "start_hz": 1000000000,
+    "stop_hz": 3000000000,
+    "target_hz": 2400000000
+  },
+  "options": {
+    "import_mode": "merge",
+    "use_primitives": true,
+    "unmapped_material": "error"
+  }
+}

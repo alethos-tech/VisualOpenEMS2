@@ -1,0 +1,989 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://visualopenems.local/schemas/solidcraft-openems-v1.schema.json",
+  "title": "Solidcraft to VisualopenEMS handoff manifest",
+  "description": "Schema 1 of the file-based Solidcraft -> VisualopenEMS handoff. Geometry is either per-body STL, one Solidcraft exchange snapshot, or one STEP file. The manifest adds the EM intent that CAD cannot carry: material roles, ports, frequency, boundaries and mesh hints.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schema_version", "units", "geometry", "bodies"],
+  "properties": {
+    "format": {
+      "const": "solidcraft-openems-v1"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "units": {
+      "$ref": "#/$defs/Units"
+    },
+    "transform": {
+      "$ref": "#/$defs/Transform"
+    },
+    "parameters": {
+      "type": "object",
+      "description": "Solidcraft parameter values at export time, in millimetres/degrees. Stored as provenance and used by a future geometry sweep; imported meshes are not parametric. Reverse export adds pN_* names (p0_L, p0_W, ...) that solidcraft_build.json declares and references.",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "materials": {
+      "type": "array",
+      "description": "EM material definitions and the mapping from Solidcraft material names.",
+      "items": {
+        "$ref": "#/$defs/Material"
+      },
+      "default": []
+    },
+    "geometry": {
+      "$ref": "#/$defs/Geometry"
+    },
+    "bodies": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Body"
+      }
+    },
+    "ports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Port"
+      },
+      "default": []
+    },
+    "frequency": {
+      "$ref": "#/$defs/Frequency"
+    },
+    "boundaries": {
+      "$ref": "#/$defs/Boundaries"
+    },
+    "mesh": {
+      "$ref": "#/$defs/Mesh"
+    },
+    "sim": {
+      "$ref": "#/$defs/Sim"
+    },
+    "options": {
+      "$ref": "#/$defs/Options"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "geometry": {
+            "properties": {
+              "mode": {
+                "const": "snapshot"
+              }
+            },
+            "required": ["mode"]
+          }
+        },
+        "required": ["geometry"]
+      },
+      "then": {
+        "properties": {
+          "geometry": {
+            "required": ["snapshot"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "geometry": {
+            "properties": {
+              "mode": {
+                "const": "step"
+              }
+            },
+            "required": ["mode"]
+          }
+        },
+        "required": ["geometry"]
+      },
+      "then": {
+        "properties": {
+          "geometry": {
+            "required": ["step"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "geometry": {
+            "properties": {
+              "mode": {
+                "const": "primitive"
+              }
+            },
+            "required": ["mode"]
+          }
+        },
+        "required": ["geometry"]
+      },
+      "then": {
+        "properties": {
+          "bodies": {
+            "items": {
+              "required": ["primitive"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "geometry": {
+            "properties": {
+              "mode": {
+                "const": "stl"
+              }
+            },
+            "required": ["mode"]
+          }
+        },
+        "required": ["geometry"]
+      },
+      "then": {
+        "properties": {
+          "bodies": {
+            "items": {
+              "anyOf": [
+                {
+                  "required": ["mesh"]
+                },
+                {
+                  "required": ["primitive"]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "design": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path or name of the Solidcraft design file."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Opaque Solidcraft revision token, when available."
+        },
+        "solidcraft_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+",
+          "description": "Solidcraft build that produced the package, e.g. 0.53.0."
+        },
+        "snapshot_schema": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Schema number of the Solidcraft exchange snapshot; 0 for primitive/STL/STEP packages."
+        },
+        "exported_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "import_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable id of one bridge export, used to replace exactly the bodies of a previous import."
+        }
+      }
+    },
+    "Units": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["geometry", "frequency"],
+      "properties": {
+        "geometry": {
+          "const": "mm"
+        },
+        "frequency": {
+          "const": "Hz"
+        }
+      }
+    },
+    "Transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Applied in this order: scale, rotate about Z, flip Y, translate. All coordinates below are millimetres after the transform.",
+      "properties": {
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1
+        },
+        "rotate_z_deg": {
+          "type": "number",
+          "default": 0
+        },
+        "flip_y": {
+          "type": "boolean",
+          "default": false
+        },
+        "translate_mm": {
+          "$ref": "#/$defs/Vec3",
+          "default": [0, 0, 0]
+        }
+      }
+    },
+    "Vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "Primitive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/BoxPrimitive"
+        },
+        {
+          "$ref": "#/$defs/CylinderPrimitive"
+        },
+        {
+          "$ref": "#/$defs/SpherePrimitive"
+        },
+        {
+          "$ref": "#/$defs/PolygonPrimitive"
+        }
+      ]
+    },
+    "BoxPrimitive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "start", "stop"],
+      "properties": {
+        "kind": {
+          "const": "box"
+        },
+        "start": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "stop": {
+          "$ref": "#/$defs/Vec3"
+        }
+      }
+    },
+    "CylinderPrimitive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "start", "stop", "radius"],
+      "properties": {
+        "kind": {
+          "const": "cylinder"
+        },
+        "start": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "stop": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "SpherePrimitive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "center", "radius"],
+      "properties": {
+        "kind": {
+          "const": "sphere"
+        },
+        "center": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "PolygonPrimitive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "axis", "coord", "points"],
+      "description": "A closed 2D polygon in the cyclic plane of `axis`: length=0 is a zero-thickness sheet (AddPolygon), length>0 an extruded prism (AddLinPoly). Points are [u, v] in that plane; holes are not supported.",
+      "properties": {
+        "kind": {
+          "const": "polygon"
+        },
+        "axis": {
+          "enum": ["x", "y", "z"]
+        },
+        "coord": {
+          "type": "number"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 3
+        },
+        "length": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Material": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Target VisualopenEMS material name; must be unique in this manifest."
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "Solidcraft material name(s) that map to this EM material, matched case-insensitively."
+        },
+        "kind": {
+          "enum": ["pec", "dielectric", "conducting_sheet", "ignore"]
+        },
+        "epsilon": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1
+        },
+        "permeability": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1
+        },
+        "kappa": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "tand": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 10
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "thickness_mm": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Documentation only for conducting_sheet; VisualopenEMS currently builds it with thickness 0."
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dielectric"
+              }
+            },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["epsilon"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "conducting_sheet"
+              }
+            },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["kappa"]
+          }
+        }
+      ]
+    },
+    "Geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "enum": ["primitive", "stl", "snapshot", "step"],
+          "description": "primitive: bodies carry CSX primitive parameters directly; stl: one file per body; snapshot: one Solidcraft exchange snapshot; step: one STEP file, tessellated by FreeCADCmd."
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the exchange snapshot, relative to the manifest."
+        },
+        "step": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the STEP file, relative to the manifest."
+        },
+        "tessellation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "quality": {
+              "enum": ["standard", "fine", "finest"],
+              "default": "standard"
+            },
+            "chord_mm": {
+              "type": "number",
+              "minimum": 0.001,
+              "maximum": 1000
+            },
+            "relative_tolerance": {
+              "type": "number",
+              "minimum": 0.000001,
+              "maximum": 0.1
+            }
+          }
+        }
+      }
+    },
+    "Body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Authoritative body name. Must match the snapshot body, STEP product or the intended STL object name."
+        },
+        "material": {
+          "type": "string",
+          "minLength": 1,
+          "description": "References a Material.name in this manifest."
+        },
+        "solidcraft_material": {
+          "type": "string",
+          "description": "Original Solidcraft material name, for traceability and automatic mapping."
+        },
+        "representation": {
+          "enum": ["auto", "solid", "sheet"],
+          "default": "auto",
+          "description": "auto: infer a thin body as a sheet; solid: closed volume; sheet: zero-thickness surface."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "primitive": {
+          "$ref": "#/$defs/Primitive",
+          "description": "Direct CSX primitive parameters. Wins over mesh/snapshot/STEP for this body; required for geometry.mode='primitive'."
+        },
+        "mesh": {
+          "type": "string",
+          "minLength": 1,
+          "description": "STL path relative to the manifest (mode=stl)."
+        },
+        "snapshot_body": {
+          "type": "string",
+          "description": "Body name in the exchange snapshot when it differs from name."
+        },
+        "step_product": {
+          "type": "string",
+          "description": "STEP product name when it differs from name."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "Port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "start", "stop"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+        },
+        "type": {
+          "enum": [
+            "lumped",
+            "msl",
+            "rect_waveguide",
+            "circ_waveguide",
+            "coaxial",
+            "stripline",
+            "cpw",
+            "curve"
+          ]
+        },
+        "start": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "stop": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "active": {
+          "type": "boolean",
+          "default": true
+        },
+        "excite": {
+          "type": "boolean",
+          "default": false,
+          "description": "Exactly one port should set this true unless options.require_excitation is false."
+        },
+        "excite_phase_deg": {
+          "type": "number",
+          "default": 0
+        },
+        "reverse": {
+          "type": "boolean",
+          "default": false
+        },
+        "resistance": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 50
+        },
+        "sparam_ref_mode": {
+          "enum": ["auto", "port", "fixed"],
+          "default": "auto"
+        },
+        "sparam_ref_z0": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 50
+        },
+        "direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "prop_direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "exc_direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "metal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wg_a": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_b": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_mode": {
+          "type": "string",
+          "minLength": 2
+        },
+        "wg_pol_ang": {
+          "type": "number",
+          "default": 0
+        },
+        "coax_r_i": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_r_o": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_r_os": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_pec_material": {
+          "type": "string"
+        },
+        "coax_dielectric_material": {
+          "type": "string"
+        },
+        "strip_height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cpw_gap": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "source_face": {
+          "type": "string",
+          "description": "Optional Solidcraft face name, kept for traceability and stable face-based re-imports."
+        },
+        "source_body": {
+          "type": "string",
+          "description": "Optional Solidcraft body name of source_face."
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "lumped"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["direction"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rect_waveguide"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["direction", "wg_a", "wg_b"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "circ_waveguide"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["direction", "wg_radius"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "coaxial"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": [
+              "direction",
+              "coax_r_i",
+              "coax_r_o",
+              "coax_r_os"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stripline"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["strip_height"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cpw"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["cpw_gap"]
+          }
+        }
+      ]
+    },
+    "Frequency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_hz", "stop_hz"],
+      "properties": {
+        "start_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "stop_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "target_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "Boundaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "xmin": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "xmax": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "ymin": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "ymax": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "zmin": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "zmax": {
+          "$ref": "#/$defs/BoundaryKind"
+        },
+        "pml_size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64,
+          "default": 8
+        },
+        "air_margin_mm": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "const": "auto"
+              }
+            ]
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "xmin, xmax, ymin, ymax, zmin, zmax; a number in mm or 'auto'."
+        }
+      }
+    },
+    "BoundaryKind": {
+      "enum": ["PEC", "PMC", "MUR", "PML"],
+      "default": "PML"
+    },
+    "Mesh": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "very_high",
+            "extreme",
+            "custom"
+          ]
+        },
+        "min_cellsize_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_cellsize_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cells_per_wavelength": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "target_frequency_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "manual_lines": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "y": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "z": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Sim": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "end_criteria": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "max_timesteps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_threads": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "import_mode": {
+          "enum": ["merge", "replace_geometry", "replace_all"],
+          "default": "merge"
+        },
+        "replace_ports": {
+          "type": "boolean",
+          "default": false
+        },
+        "unmapped_material": {
+          "type": "string",
+          "minLength": 1,
+          "default": "error",
+          "description": "'error', 'ignore', or a Material.name used for bodies without a material."
+        },
+        "infer_materials": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, only metal-looking Solidcraft material names become PEC. Dielectrics are never guessed."
+        },
+        "allow_missing_bodies": {
+          "type": "boolean",
+          "default": false
+        },
+        "require_excitation": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_triangles_per_body": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 2000000
+        },
+        "sheet_thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.1
+        },
+        "use_primitives": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use exact CSX box/cylinder/sphere/polygon primitives when the snapshot body is a single primitive feature; otherwise fall back to its mesh."
+        },
+        "material_map": {
+          "type": "object",
+          "description": "Solidcraft material name -> target VisualopenEMS material name. Overrides materials[].source matching.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "extra_ports": {
+          "type": "array",
+          "description": "Importer-created ports from snapshot faces, merged with ports and kept with the project for re-imports.",
+          "items": {
+            "$ref": "#/$defs/Port"
+          }
+        },
+        "copy_geometry_into_project": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}
