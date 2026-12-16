@@ -227,6 +227,16 @@ class Design3DViewer(VtkFieldViewer):
         self.sld_geom.setToolTip("Global geometry opacity (100 % = solid).")
         self.sld_geom.valueChanged.connect(self._draw_geometry)
         scene_form.addRow("Opacity", self.sld_geom)
+        self.chk_edges = QCheckBox("Mesh edges")
+        self.chk_edges.setChecked(False)
+        self.chk_edges.setToolTip(
+            "Draw triangle/tessellation edges on geometry surfaces.\n"
+            "Off (default) hides the lines between mesh/polygon segments so "
+            "copper pours and imported meshes appear as smooth solid surfaces.\n"
+            "High-contrast mode still shows its bright outline."
+        )
+        self.chk_edges.toggled.connect(self._draw_geometry)
+        scene_form.addRow(self.chk_edges)
         self.chk_domain = QCheckBox("Domain box")
         self.chk_domain.setChecked(True)
         self.chk_domain.setToolTip(
@@ -455,6 +465,19 @@ class Design3DViewer(VtkFieldViewer):
 
     def _build_context_menu(self) -> QMenu:
         menu = QMenu(self)
+        act_edges = menu.addAction("Mesh edges (triangle lines)")
+        act_edges.setCheckable(True)
+        act_edges.setChecked(
+            bool(
+                getattr(self, "chk_edges", None) is not None
+                and self.chk_edges.isChecked()
+            )
+        )
+        act_edges.setToolTip(
+            "Show triangle/tessellation edges on geometry surfaces.\n"
+            "Off (default) hides lines between segments (smooth solid surfaces)."
+        )
+        act_edges.toggled.connect(self._set_show_mesh_edges)
         act_contrast = menu.addAction("High contrast objects")
         act_contrast.setCheckable(True)
         act_contrast.setChecked(bool(self._high_contrast))
@@ -1435,6 +1458,10 @@ class Design3DViewer(VtkFieldViewer):
             return
         opacity = max(0.0, min(1.0, self.sld_geom.value() / 100.0))
         scale = float(getattr(self, "_geom_unit", 1e-3) or 1e-3)
+        show_edges = bool(
+            getattr(self, "chk_edges", None) is not None
+            and self.chk_edges.isChecked()
+        )
         for pr in getattr(self, "_geom_prims", []):
             disp = self._object_display(pr)
             if not disp.get("visible", True):
@@ -1446,11 +1473,11 @@ class Design3DViewer(VtkFieldViewer):
             rgb = display_rgb(disp) or self._default_material_color(pr)
             alpha = opacity * display_alpha(disp)
             prop.SetColor(*rgb)
-            prop.SetEdgeVisibility(True)
             if self._high_contrast:
                 # opaque fill + a bright outline: the object stays readable
                 # even when its colour is close to the dark background
                 prop.SetOpacity(1.0)
+                prop.SetEdgeVisibility(True)
                 prop.SetEdgeColor(
                     *rgb01(
                         self._colors.get("high_contrast_edge"),
@@ -1462,17 +1489,33 @@ class Design3DViewer(VtkFieldViewer):
                 prop.SetDiffuse(0.9)
             else:
                 prop.SetOpacity(alpha)
-                prop.SetEdgeColor(
-                    max(0.0, rgb[0] * 0.45),
-                    max(0.0, rgb[1] * 0.45),
-                    max(0.0, rgb[2] * 0.45),
-                )
-                prop.SetLineWidth(1.0)
+                # Triangle/tessellation edges are hidden by default: thick
+                # copper pours, STL meshes and polygon sheets then render as
+                # clean solid surfaces instead of showing every Delaunay edge.
+                prop.SetEdgeVisibility(show_edges)
+                if show_edges:
+                    prop.SetEdgeColor(
+                        max(0.0, rgb[0] * 0.45),
+                        max(0.0, rgb[1] * 0.45),
+                        max(0.0, rgb[2] * 0.45),
+                    )
+                    prop.SetLineWidth(1.0)
             prefer_metal_on_top(actor, pr)
             self._apply_clipping_to_actor(actor)
             self._renderer.AddActor(actor)
             self._geom_actors.append(actor)
         self._render()
+
+    def _set_show_mesh_edges(self, on: bool) -> None:
+        """Toggle tessellation/triangle edges; keep the checkbox in sync."""
+        box = getattr(self, "chk_edges", None)
+        if box is not None:
+            if box.isChecked() != bool(on):
+                box.setChecked(bool(on))  # emits toggled -> _draw_geometry
+            else:
+                self._draw_geometry()
+        else:
+            self._draw_geometry()
 
     def _apply_axes(self) -> None:
         """Design scene owns the ruler/triad; only sync the corner marker.
@@ -2357,6 +2400,7 @@ class DesignViewerWindow(QMainWindow):
     def _copy_from(self, source: Design3DViewer) -> None:
         self.viewer.chk_geom.setChecked(source.chk_geom.isChecked())
         self.viewer.sld_geom.setValue(source.sld_geom.value())
+        self.viewer.chk_edges.setChecked(source.chk_edges.isChecked())
         self.viewer.chk_domain.setChecked(source.chk_domain.isChecked())
         self.viewer.chk_ports.setChecked(source.chk_ports.isChecked())
         self.viewer.chk_nf2ff.setChecked(source.chk_nf2ff.isChecked())

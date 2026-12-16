@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
-from shapely import affinity
+from shapely import affinity, prepare
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import polygonize, triangulate, unary_union
 
@@ -477,6 +477,9 @@ def _cap_triangles(poly: Polygon) -> list[Polygon]:
         return []
     if not poly.is_valid:
         poly = poly.buffer(0)
+    # Prepared predicates make the representative-point filter of large
+    # pours with many holes dramatically faster (same output triangles).
+    prepare(poly)
     out = []
     for tri in triangulate(poly):
         if poly.contains(tri.representative_point()):

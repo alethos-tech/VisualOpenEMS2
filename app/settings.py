@@ -128,6 +128,10 @@ class AppSettings:
     #: offer variable-name completions while typing in geometry fields
     variable_autocomplete: bool = True
 
+    # --- Solidcraft handoff ---
+    #: remembered Solidcraft material name -> VisualopenEMS material name
+    solidcraft_material_map: dict = field(default_factory=dict)
+
     # --- AI assistant (error analysis) ---
     #: "offline" = deterministic diagnosis only; "opencode" = local CLI backend
     ai_provider: str = "offline"

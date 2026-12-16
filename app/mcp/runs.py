@@ -492,6 +492,37 @@ def summarize_sweep(
     point_data: list[dict[str, Any]] = []
     artifacts = {"sweep.json"}
 
+    extra_summary: dict[str, Any] = {}
+    extra_points: dict[int, dict[str, Any]] = {}
+    summary_path = run_dir / "sweep_summary.json"
+    if summary_path.is_file():
+        try:
+            loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                extra_summary = loaded
+                for item in loaded.get("points") or []:
+                    if isinstance(item, dict) and "index" in item:
+                        extra_points[int(item["index"])] = item
+                artifacts.add("sweep_summary.json")
+        except Exception:  # noqa: BLE001 - the summary is optional
+            extra_summary = {}
+            extra_points = {}
+    raw_artifacts = extra_summary.get("artifacts")
+    if isinstance(raw_artifacts, dict):
+        candidates: list[str] = []
+        for key in ("csv", "plot", "report"):
+            value = str(raw_artifacts.get(key) or "").strip()
+            if value:
+                candidates.append(value)
+        for key in ("point_plots", "touchstone"):
+            values = raw_artifacts.get(key)
+            if isinstance(values, list):
+                candidates.extend(str(value) for value in values)
+        for value in candidates:
+            candidate = run_dir / value
+            if candidate.is_file() and _within(run_dir, candidate):
+                artifacts.add(candidate.relative_to(run_dir).as_posix())
+
     for point in raw_points:
         if not isinstance(point, dict):
             continue
@@ -553,15 +584,19 @@ def summarize_sweep(
             if candidate.is_file() and _within(run_dir, candidate):
                 artifacts.add(candidate.relative_to(run_dir).as_posix())
 
+        point_index = int(point.get("index", len(point_data)))
+        extra = extra_points.get(point_index) or {}
+        metrics = extra.get("metrics")
         point_data.append(
             {
-                "index": int(point.get("index", len(point_data))),
+                "index": point_index,
                 "label": str(point.get("label") or ""),
                 "values": dict(point.get("values") or {}),
                 "status": str(point.get("status") or "unknown"),
                 "error": str(point.get("error") or ""),
                 "sparams": sp_summary,
                 "nf2ff": nf2ff,
+                "metrics": dict(metrics) if isinstance(metrics, dict) else {},
             }
         )
 

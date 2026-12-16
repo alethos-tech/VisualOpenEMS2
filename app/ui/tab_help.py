@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 TAB_ORDER = [
     "Geometry",
+    "ODB++ Import",
     "Mesh Viewer",
     "3D Design",
     "S-Params",
@@ -40,13 +41,39 @@ TAB_HELP: dict[str, str] = {
     "Geometry": """GEOMETRY — project tree, primitives, imported CAD
 
 Left panel (can be hidden)
-  • Project / Geometry list — primitives, materials, ports, dumps, assignments.
+  • Project / Geometry list — grouped, collapsible tree of primitives,
+    materials, ports, dumps, assignments, variables, sweeps and NF2FF.
+  - Geometry grouping: PCB imports (ODB++, Gerber/KiCad) are grouped by copper
+    layer from top to bottom (`Layer: <name>`), followed by
+    `Substrate / Dielectric`, `Vias`, `Plated Holes (Barrels)`, `Slots`,
+    `NPTH Holes` and other geometry kinds. Generic projects are grouped by
+    primitive kind (Boxes, Cylinders, Polygons, STL/Meshes, Lumped Elements,
+    ...). ODB++ keeps the original layer name in `layer_name`.
+  - Materials/Ports grouping: `Materials` is split into kind groups
+    (`PEC / Conductors`, `Dielectrics`, `Conducting Sheets`, `Lumped RLC`,
+    `Ignored`); `Ports` is split into type groups (`Lumped Ports`,
+    `MSL / Microstrip Ports`, `Probe Ports`, `Rectangular Waveguide Ports`,
+    `Cylindrical Waveguide Ports`, ...). These section and subtype headings
+    are not checkable; entries keep their usual select/edit/highlight
+    behaviour.
+  - All groups start collapsed so loaded projects stay compact. Group
+    headings carry the native Qt expand/collapse arrow; double-click a
+    heading or use the context menu **Expand '<group>'** / **Collapse
+    '<group>'** to open/close it. Expanded state survives tree refreshes.
+    Child rows stay in the list hidden while collapsed.
+  - Every geometry group heading has a checkbox that shows/hides all objects
+    of that layer/group in the Mesh Viewer and 3D Design at once (display
+    only, simulation unchanged; mixed states are shown as partial). Hidden
+    objects are greyed out. The checkbox is not available on Materials/Ports
+    section headings.
   - Right-click inside the panel: **Add** for new geometries/ports,
-    or **Geometries / Ports / Fields** to select an entry;
-    **Delete selected** removes it.
-  - Ctrl/Shift-click selects multiple objects. Right-click a selected row and
-    use **Show selected objects** / **Hide selected objects** to toggle the
-    Mesh Viewer visibility of the whole selection at once.
+    **Geometries / Ports / Fields** to select an entry, **Delete selected**
+    removes it. **Show selected objects** / **Hide selected objects** also
+    work on selected group headings and multiple selections.
+  - Selecting a group heading does not highlight a single object; selecting a
+    Prim/Port/Material entry keeps the normal Mesh Viewer/3D Design
+    highlight. Group headings cannot be deleted.
+  - Ctrl/Shift-click selects multiple objects.
   - Hide the panel only from the narrow handle at the far left edge or via
     View -> Project / Geometry Panel (Ctrl+B).
   • Geometry -> Add -> Box / Cylinder / Cylindrical Shell / Sphere / Spherical
@@ -107,6 +134,20 @@ Left panel (can be hidden)
     CAD tools. Copper modes: sheet (AddPolygon), prism (AddLinPoly) or mesh
     (one STL/Polyhedron per copper layer, best for large zones with many
     cutouts).
+  • Geometry -> Import -> ODB++… (also File -> ODB++…, optional add-on) —
+    native ODB++ product-model import from a folder, ZIP or tar/tar.gz archive
+    (matrix, profile, features, drill tools, netlists). The dialog previews
+    the stackup and offers stackup fallbacks, copper mode sheet/prism/mesh,
+    substrate, drill options, precision, Y mirror, an optional rectangular
+    cutout and copper-layer selection. Import and port suggestions run in
+    background threads with a progress dialog; complex/fragmented copper
+    layers automatically switch to one STL/Polyhedron mesh per layer above
+    `auto_mesh_threshold` (default 1500 triangles) or
+    `auto_mesh_max_primitives` (default 128 parts; 0 disables each). Options
+    and source path are stored in `OdbppSpec` (`odbpp` project section) and
+    reused on re-import/MCP. Needs the optional ODB++ add-on: install via
+    Help -> Install ODB++ add-on…, or use `addons/odbpp` in a source checkout.
+    Details: Help topic **ODB++ Import** and `docs/ODBPP_ADDON_EN.md`.
   • Geometry -> Import -> CST Studio Package… — reads a CST *export package*,
     not the native `.cst` container. The package is a folder or ZIP with
     `manifest.json` and one STL per solid (`stl/<component>__<solid>.stl`; CST
@@ -121,6 +162,32 @@ Left panel (can be hidden)
     `app/freecad_io/cst_export_macro.bas`; run it with the 3D project open.
     Waveguide-port coordinates require a built CST mesh, otherwise the macro
     writes a warning and skips that port.
+  • Geometry -> Import -> Solidcraft Package… — reads a Solidcraft handoff
+    package: `solidcraft_openems.json` plus per-body STL, one exchange
+    snapshot (schema 1) or one STEP. The manifest carries EM material roles,
+    ports, frequency, boundaries, mesh hints and provenance; the dialog
+    previews bodies/materials/ports and offers Merge, Replace geometry and
+    Replace all together with a Solidcraft-material -> VisualopenEMS-material
+    mapping (remembered per project and globally). Snapshot faces are listed
+    in the Ports tab; one face suggests a lumped/MSL/waveguide port and two
+    faces a lumped port between their centroids. Ports can also be stored in
+    the `.sc` design (`com.visualopenems.ports`, `PORT_*` markers or the native
+    VisualopenEMS Ports plugin) and are resolved by `tools/solidcraft_export.py`.
+    Re-imports replace exactly the bodies/ports of the same package and keep
+    user-created ports.
+    Dielectrics without epsilon/tand are
+    refused, not guessed. `geometry.mode = "primitive"` carries box/cylinder/
+    sphere/polygon parameters directly (no STL); a solidcraft snapshot with a
+    single primitive feature (including a simple straight-edged extrude) is
+    imported as that exact primitive too. The reverse
+    **File -> Export -> Solidcraft Package** writes a primitive manifest plus
+    `solidcraft_build.json`, declaring named parameters (`parameters.add`) and
+    referencing them from the feature fields. `tools/solidcraft_export.py`
+    builds the input package. `tools/solidcraft_sweep.py` (or MCP
+    `voems_solidcraft_sweep`) re-exports the snapshot per parameter point,
+    imports it and collects S-parameters, CSV and plots; planning is the
+    default and solver runs need `--run`/`confirm=true`. Details:
+    docs/SOLIDCRAFT_IMPORT_DE.md.
   • Geometry -> Import -> Ports from KiCad nets… — auto-suggest lumped/MSL/probe
     ports from RF/port net names, connector footprints, pads, track endpoints
     and explicit footprint properties (`openems_port`, `openems_port_type`).
@@ -129,6 +196,11 @@ Left panel (can be hidden)
     Gerber/Excellon sets. Uses Gerber X2 object attributes (`.Net`,
     `.ComponentRef`, `.Pin`), an IPC-D-356 netlist if present, or a
     low-confidence board-edge fallback when no net data exists.
+  • Geometry -> Import -> Ports from ODB++… (add-on) — suggests ports from the
+    ODB++ netlist (`refnet`/`cadnet`), `.net_name`/`.comp_name`/`.pin_name`
+    attributes and pad/track geometry; scans in a background thread with a
+    progress dialog and uses the same cutout and copper-layer selection as the
+    ODB++ import. Review candidates in the confirmation dialog before adding.
   • Geometry -> NF2FF -> Edit NF2FF Box… / Fit NF2FF to Geometry — far-field box
     around the antenna.
 
@@ -151,11 +223,131 @@ Presets (Project menu — they replace the current project)
 Units: project geometry is always millimetres unless you change Drawing unit on Mesh.
 
 Tips
+  • Large PCB layouts: Gerber/KiCad polygon-with-holes filtering uses prepared
+    GEOS predicates, standard round symbols use 24-gon tessellation instead of
+    96-gon, and ODB++ automatically switches complex/fragmented copper layers
+    to one mesh primitive (see the **ODB++ Import** help topic).
   • Double-check that every mesh name has a material assignment (or a sensible ignore).
   • Port start/stop must sit between conductor and ground / through the feed.
   • After FreeCAD export, ports are auto-added — review them in the Ports / Dumps window (Geometry menu).
   • Imported solids that form an axis-aligned box become openEMS boxes (exact metal
     edges); every other shape stays an STL polyhedron (PolyhedronReader).
+""",
+    "ODB++ Import": """ODB++ IMPORT — optional layout add-on (ODB++ product models)
+
+Status / installation
+  • Optional loadable module; the base executable contains no ODB++ parser,
+    dialog or menu entries. In a frozen install it is loaded from
+    `plugins/odbpp` next to the EXE; in a source checkout the tracked folder
+    `addons/odbpp` is loaded directly.
+  • Help -> Install ODB++ add-on… installs `VisualopenEMS_ODBPP_v<version>.zip`
+    into `plugins/odbpp` and asks for a restart. Build the ZIP with
+    `python build_odbpp_addon.py`; build the base EXE with `python build_exe.py`.
+  • Remove it by closing VisualopenEMS and deleting `plugins/odbpp` (or
+    `addons/odbpp` in a source checkout). Existing projects stay readable; the
+    stored `odbpp` section is ignored while the add-on is missing.
+  • Help -> ODB++ add-on… opens this topic (and logs the installed status/path).
+  • Details and the full format/limits reference: docs/ODBPP_ADDON_EN.md /
+    docs/ODBPP_ADDON_DE.md.
+
+Menus and files (once installed)
+  • File -> ODB++… and Geometry -> Import -> ODB++… — import a product model
+    from a folder, ZIP or tar/tar.gz archive (must contain `matrix/matrix`,
+    `steps/`, `symbols/`, ...).
+  • Geometry -> Import -> Ports from ODB++… — propose ports from netlists,
+    pads and tracks and review them in the confirmation table.
+  • Native Python reader (no external ODB++ library): matrix (`ROW`, polarity,
+    dielectric/drill/mask rows, drill spans), step profile (island+holes),
+    copper features (pads, lines, arcs, surfaces with positive/negative
+    paint, rotation/mirroring), standard and user-defined symbols, drill tools
+    (`VIA`, `PLATED`, `NON_PLATED`, finished sizes, blind/buried spans,
+    barrels, slots), `UNITS=MM|INCH`, `.board_thickness` in MIL_MICRON and
+    optional `refnet`/`cadnet` netlists.
+  • Output primitives: copper (`cu_<layer>`) as zero-thickness sheet
+    (AddPolygon), extruded prism (AddLinPoly) or one STL/Polyhedron mesh per
+    layer; substrate dielectric (`odbpp_substrate`); plated via/barrel
+    cylinders (`via`, `barrel_*`); NPTH vacuum cylinders (`npth`); plated/NPTH
+    slots (`slot_*`). Board is always centred at the origin; ODB++ is Y-up, so
+    `flip_y` is off by default. Solder mask, silk, paste, component and
+    documentation layers are listed in the stackup preview but not imported as
+    EM geometry.
+
+Import dialog
+  • Shows detected product/step, stackup table and feature counts; the
+    detected full board outline is shown as a guide for the cutout.
+  • **Erkanntes Produktmodell** / stackup preview.
+  • **Ausschnitt / Kupferlagen** (cutout and copper layers):
+    - Optional rectangular cutout (`X min/Y min/X max/Y max`) in ORIGINAL
+      ODB++ coordinates (mm, Y-up, not yet centred). Features outside the
+      window are rejected by a fast bounding-box test before geometry is
+      built; board profile, copper and slots are clipped; the cutout is
+      centred at the origin; drills are kept only when their centre is inside
+      the window. A cutout that misses the board outline reports an error.
+    - Copper layer checklist (default: all). Deselected layers are neither
+      parsed into geometry nor added as primitives. Selected layers keep their
+      original z position within the full stack; the substrate still spans the
+      full board thickness and via/barrel spans follow the matrix. At least
+      one copper layer must stay selected.
+    - Both settings are stored in `OdbppSpec` (`cutout_bounds_mm` as
+      [x_min, y_min, x_max, y_max], `selected_copper_layers`) and reused on
+      re-import and MCP import; port suggestions use the same cutout/layers.
+  • Stackup / conversion: board thickness fallback, copper thickness, copper
+    mode (sheet, prism or mesh), substrate creation/name/epsilon/tand, Y
+    mirror. Precision/drills: arc tolerance, simplification, minimum area,
+    outline clipping, vias, plated holes, NPTH, automatic port suggestion,
+    via plating radius. **Standardwerte** restores defaults.
+  • Automatic mesh fallback: even in sheet/prism mode a copper layer becomes
+    one STL/Polyhedron mesh primitive (with a warning in the import report)
+    when its estimated triangulation exceeds `auto_mesh_threshold` (default
+    1500 triangles) OR its estimated number of separate parts exceeds
+    `auto_mesh_max_primitives` (default 128; stored in `OdbppSpec`, 0
+    disables each trigger). The summary lists each layer's actual `mode`,
+    `estimated_triangles` and `estimated_primitives`.
+  • The inspection uses a wait cursor; the actual import and the optional
+    port-suggestion scan run in background QThreads with a modal progress
+    dialog and per-layer log messages, so the GUI stays responsive on large
+    boards. Re-imports replace only primitives from the same source and keep
+    manual material/priority overrides; a `GeometryFile` with
+    `format="odbpp"` is recorded.
+
+Project tree and 3D view
+  • Imported copper primitives carry the original `layer_name` and appear in
+    grouped `Layer: <name>` sections sorted top to bottom by z, followed by
+    `Substrate / Dielectric`, `Vias`, `Plated Holes (Barrels)`, `Slots`,
+    `NPTH Holes` and other kinds. Group headings have a checkbox to show/hide
+    the whole layer in the Mesh Viewer and 3D Design (display only).
+  • All groups start collapsed with native Qt expand arrows; double-click a
+    heading or use the context menu to expand/collapse (state survives tree
+    refreshes). `Materials` and `Ports` are separate collapsible sections
+    grouped by material kind / port type (not checkable).
+  • In 3D Design, tessellation/triangle edges are hidden by default so copper
+    pours/meshes render as solid surfaces; enable the unchecked **Mesh edges**
+    checkbox (Scene panel) or the context menu entry **Mesh edges (triangle
+    lines)** to show them. High-contrast mode keeps its bright outline.
+  • Entering the Mesh Viewer builds a stale mesh in the background via the
+    same worker as **Build Mesh**, so the GUI stays responsive while easyMesh
+    runs on large PCB layouts.
+
+MCP / project storage
+  • `voems_geometry_import` accepts `format="odbpp"` (aliases `"odb++"`,
+    `"odb"`) and auto-detects folders/ZIPs containing `matrix/matrix`. It uses
+    the project's `OdbppSpec` options (including cutout/layers/auto-mesh
+    thresholds); `dry_run=true` previews the result. The add-on must be
+    installed (or `addons/odbpp` present in a source checkout).
+  • The project JSON `odbpp` section stores source and all options; re-imports
+    keep manual material/priority overrides by primitive name.
+
+Limits
+  • `STEP-REPEAT` nested panels are not expanded (warning; primary step only).
+  • Negative layers need a board outline (outline minus feature image);
+    interleaved positive/negative paint is reduced to union(positive) minus
+    union(negative).
+  • Multiple steps in one product model: the primary step is imported with a
+    warning. Text/barcode records and stencil-only special shapes are
+    approximated/ignored. Standard round symbols use 24-gon tessellation
+    (instead of 96-gon) to keep primitive counts and import time low.
+  • Huge pours with thousands of holes still take tens of seconds to
+    triangulate, but run off the GUI thread with progress logs.
 """,
     "Mesh Viewer": """MESH VIEWER - slices, cell sizes, 3D export
 
@@ -213,6 +405,12 @@ Navigation
     loads or rebuilds the new mesh immediately; otherwise the next tab entry
     does. The next mesh is fitted automatically. A deliberate zoom/pan
     survives a normal mesh rebuild; **Fit** resets it at any time.
+  • Background mesh build — when the Mesh Viewer is entered (or refreshed after
+    a project/import change) with a stale mesh, the automatic easyMesh build
+    runs through the same background worker as **Build Mesh** instead of
+    blocking the GUI thread; the log shows "Building mesh in the background".
+    An active object highlight is re-focused when the automatic build
+    finishes; errors appear in the log and the Mesh Report tab.
   • Slice slider — move the cutting plane (normally snaps to the nearest mesh
     line on the slice axis). 2000 steps across the domain; hold **Ctrl** while
     dragging for 10× finer steps (20000) **and free positioning** (no snapping)
@@ -1082,7 +1280,16 @@ geometry / port / NF2FF edits are shown as soon as the tree refreshes.
 
 Scene
   - Geometry: project boxes, cylinders, spheres, polygons and imported STL.
-    Per-object colour, transparency and visibility from the project are used.
+    Per-object colour, transparency and visibility from the project are used,
+    including the show/hide checkboxes on geometry group headings in the
+    Project / Geometry tree (display only).
+  - Mesh edges: off by default. Normal display hides triangle/tessellation
+    edges on geometry surfaces so copper pours, polygons and imported STL
+    meshes render as clean solid surfaces instead of showing lines between
+    segments. Enable the **Mesh edges** checkbox in the Scene panel (or
+    **Mesh edges (triangle lines)** in the right-click menu) to draw them
+    again. High-contrast object mode still draws its bright outline; the
+    pop-out copies the option.
   - Viewer colours: Settings → Viewer settings → 3D Design…
     edits the background, X/Y/Z axes, ruler labels, domain/NF2FF/port outlines,
     selection outline, geometry opacity and overlay transparency. The palette

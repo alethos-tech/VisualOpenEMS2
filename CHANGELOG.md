@@ -11,6 +11,218 @@ fixes. `1.0.0` is reserved for the first stable public API; from then on
 `MAJOR.MINOR.PATCH` follows SemVer strictly (`MAJOR` for breaking changes,
 `MINOR` for features, `PATCH` for fixes).
 
+## [0.24.4] - 2026-12-16
+
+### Added (grouped Project / Geometry tree)
+
+- **Grouped geometry tree.** The Project / Geometry panel now groups
+  primitives into collapsible sections instead of a flat list:
+  - PCB imports with copper layer metadata are sorted **by layer, top to
+    bottom** (z position), followed by substrate/dielectric, vias, plated
+    holes/barrels, slots, NPTH and other geometry kinds.
+  - Generic projects are grouped by geometry kind (Boxes, Cylinders,
+    Polygons, STL/Meshes, Lumped Elements, ...).
+- **Materials and Ports trees.** Materials are grouped under **Materials**
+  and sub-grouped by material kind (`PEC / Conductors`, `Dielectrics`,
+  `Conducting Sheets`, `Lumped RLC`, `Ignored`). Ports are grouped under
+  **Ports** and sub-grouped by port type (`Lumped Ports`,
+  `MSL / Microstrip Ports`, `Rectangular Waveguide Ports`, ...). Both section
+  and subtype headings collapse/expand on double-click or via the context
+  menu; selecting/editing/highlighting individual material and port entries
+  keeps the existing behavior.
+- **Show/hide groups and layers.** Every geometry group heading has a checkbox that
+  toggles the Mesh Viewer / 3D Design visibility of all objects in the group
+  (including partial/checked states; display-only, simulation unchanged).
+  Hidden children are greyed out. Double-click (or the context menu) expands
+  or collapses a group; collapsed state survives tree refreshes.
+- Context menu Show/Hide selected objects and multi-selection work on group
+  headings too; selecting a group heading does not highlight a single object.
+- **Groups start collapsed** so loaded projects stay compact; expand with a
+  double-click or the context menu. Group headings use Qt's native
+  expand/collapse arrow icons (`SP_ArrowRight` / `SP_ArrowDown`) instead of
+  Unicode triangle glyphs, which fixes missing/broken arrows in some fonts.
+  Child rows stay in the list hidden, preserving selection/automation logic.
+- ODB++ copper primitives now also carry `layer_name` so the original layer
+  name is shown (e.g. `Layer: top`, `Layer: SIGNAL_1`) even after name
+  sanitizing; Gerber/KiCad copper primitives derive the layer from `cu_*`.
+- Tree compatibility APIs (`item(i)`, `count()`, `setCurrentRow`, roles and
+  tooltips) are preserved; existing tree/menu smokes and tests pass.
+
+### Fixed
+
+- **3D Design: no tessellation/triangle lines by default.** The VTK design
+  view previously enabled `SetEdgeVisibility(True)` for every geometry actor,
+  drawing every Delaunay/STL triangle edge across copper pours and meshes.
+  Normal display now hides those internal segment lines so copper layers
+  render as smooth solid surfaces; an optional unchecked **Mesh edges**
+  checkbox in the Scene panel (and the right-click context menu) can show
+  them again. High-contrast object mode keeps its bright outline.
+- **ODB++ import no longer freezes the GUI.** The importer runs in a
+  background `QThread` with a modal busy/progress dialog and per-layer log
+  messages; port suggestions are scanned in their own worker thread too.
+- **Mesh Viewer auto-build no longer blocks the GUI thread.** When entering
+  the Mesh Viewer (or refreshing it after an import), the real easyMesh build
+  now uses the existing background `MeshBuildThread` instead of the
+  synchronous `_build_and_validate()` path; test stubs still run synchronously.
+- **Much faster copper triangulation.** Prepared GEOS predicates in
+  `gerber_import._filled_polygons` / `kicad_import._cap_triangles` cut the
+  representative-point filtering of large pours with holes by ~40x (the
+  Tocsen v3.0 ODB++ sample dropped from ~11.5 s to ~2.8 s, and from 10,678
+  primitives to 166). Standard round symbols use 24-gon tessellation instead
+  of 96-gon.
+- **Automatic mesh fallback for complex/fragmented copper layers.** If
+  sheet/prism output of a layer is estimated above `auto_mesh_threshold`
+  (default 1500 triangles) **or** above `auto_mesh_max_primitives` (default
+  128 separate parts, stored in `OdbppSpec`; `0` disables each trigger), the
+  layer is emitted as one STL/Polyhedron primitive with a warning instead of
+  many tiny `AddPolygon` primitives. This also catches layers that consist of
+  hundreds of disconnected copper islands (e.g. `SIGNAL_8` in the
+  `designodb_rigidflex` 15 x 15 mm cutout: 548 sheet primitives -> 1 mesh,
+  total import 1038 -> 492 primitives).
+
+### Added (ODB++ cutout and layer selection)
+
+- **ODB++ cutout import:** the ODB++ dialog has an optional rectangular
+  cutout (`cutout_bounds_mm = [x_min, y_min, x_max, y_max]` in original
+  ODB++ mm coordinates, Y-up). Out-of-window features are rejected before
+  geometry construction; the board profile and copper are clipped, the
+  cutout is centred at the origin, and only drill hits inside the window are
+  kept. Port suggestions use the same cutout. **Copper layers** can be
+  checked individually (`selected_copper_layers`); selected layers keep their
+  original z position from the full stack while the substrate spans the full
+  board thickness. Example: a 12 x 12 mm cutout with two selected layers from
+  the large `designodb_rigidflex` sample imports in ~2.5 s with ~140
+  primitives instead of timing out with tens of thousands.
+- Both settings are stored in `OdbppSpec` and reused on re-import/MCP; the
+  dialog shows the full original board bounds as convenient default values.
+
+### Added
+
+- **Optional ODB++ layout add-on.** Native ODB++ product-model import
+  (folder, ZIP or tar/tar.gz; no external ODB++ library) as a loadable module
+  in `addons/odbpp` (installed under `plugins/odbpp`). The base executable
+  carries no ODB++ parser/dialog code; `Help -> Install ODB++ add-on...`
+  installs `VisualopenEMS_ODBPP_v<version>.zip` built by
+  `build_odbpp_addon.py`, and source checkouts load `addons/odbpp` directly.
+- **ODB++ import features:** `matrix/matrix` layer order/polarity/drill spans,
+  step profile with holes (copper-bbox fallback), features parser (pads, lines,
+  arcs, surfaces with positive/negative paint, rotations/mirroring, attributes),
+  standard and user-defined symbols, drill `tools` (`VIA`/`PLATED`/`NON_PLATED`,
+  finished sizes, blind/buried spans, plated barrels, NPTH cylinders, slots),
+  `UNITS=MM|INCH`, `.board_thickness` in MIL_MICRON, optional gzip-compressed
+  files and `refnet`/`cadnet` netlists. Emits copper sheets, prisms or
+  STL/Polyhedron meshes per layer, substrate dielectric, vias/barrels, NPTH and
+  slots with the same primitive format as Gerber/KiCad import.
+- **ODB++ GUI and ports:** `File -> ODB++...`,
+  `Geometry -> Import -> ODB++...`, `Geometry -> Import -> Ports from ODB++...`
+  and the import dialog (stackup preview, cutout/copper-layer selection, copper
+  mode, substrate, drill options, precision, Y mirror, port suggestions).
+  `OdbppSpec` stores options/source in the project JSON; re-imports replace
+  only primitives from the same source and keep manual material/priority
+  overrides.
+- **MCP:** `voems_geometry_import` accepts `format="odbpp"` (aliases `"odb++"`,
+  `"odb"`) and auto-detects folders/ZIPs containing `matrix/matrix`.
+- Tests: `tests/test_odbpp_import.py` covers add-on discovery, inspection,
+  import layers/vias/slots/substrate, negative plane layers, flip-Y, copper
+  prism/mesh modes, INCH units, ZIP + gzip features, errors, project spec
+  round-trip/re-import overrides, MCP format detection/import and port
+  suggestions; docs in `docs/ODBPP_ADDON_EN.md` and `docs/ODBPP_ADDON_DE.md`.
+
+### Added (Solidcraft integration)
+
+- **Solidcraft handoff import.** `Geometry -> Import -> Solidcraft Package…`
+  (and `File -> Import`) reads a `solidcraft_openems.json` manifest plus one
+  of: per-body STL, one Solidcraft exchange snapshot (schema 1), or one STEP
+  file. The manifest carries EM material roles, ports, frequency, boundaries,
+  mesh hints and provenance. The dialog previews bodies/materials/ports and
+  offers Merge, Replace geometry and Replace all.
+- **`SolidcraftSpec`** is stored with the project (`solidcraft`), so a
+  re-import replaces exactly the previous package's bodies/ports and keeps
+  user-created ports. `GeometryFile.format = "solidcraft"` records the source.
+- **MCP:** `voems_geometry_import` accepts `format="solidcraft"` (also detected
+  automatically for a Solidcraft folder/ZIP/manifest) with
+  `import_mode`, `replace_ports`, `unmapped_material`, `infer_materials`,
+  `allow_missing_bodies`, `max_triangles_per_body`, `sheet_thickness_mm` and
+  `material_map`.
+- **Parametric primitives instead of STL.** `geometry.mode = "primitive"`
+  carries CSX box/cylinder/sphere/polygon parameters directly; a Solidcraft
+  snapshot with a body built from exactly one primitive feature (or one simple
+  straight-edged extrude) is imported as that exact primitive too. STL remains
+  the fallback for freeform bodies.
+- **Reverse parametric export.** `File -> Export Solidcraft Package…` and
+  `tools/visualopenems_to_solidcraft.py` write a primitive manifest plus
+  `solidcraft_build.json`
+  (`solid.box`/`solid.cylinder`/`solid.sphere`/sketch+`solid.extrude`) that
+  rebuilds the geometry with editable parameters in Solidcraft. The build
+  script declares named parameters with `parameters.add` and references them
+  from the feature fields (`"p0_L"`, `"p0_W"`, …).
+- **Material mapping in the import dialog.** Each Solidcraft source material is
+  mapped to a VisualopenEMS material (case-insensitive), with the manifest
+  mapping as preselection. The mapping is stored per project
+  (`SolidcraftSpec.material_map`) and remembered globally
+  (`AppSettings.solidcraft_material_map`).
+- **Ports stored in the Solidcraft design.** `com.visualopenems.ports` metadata
+  keeps semantic port definitions (`faces`, type, resistance, excite, waveguide
+  parameters) inside the `.sc` file. `tools/solidcraft_ports.py` lists faces and
+  adds/removes ports; `tools/solidcraft_export.py` resolves them from the current
+  snapshot faces and writes normal manifest ports. `PORT_*` marker bodies are a
+  second, metadata-free convention (solid bbox or surface face) and are excluded
+  from EM geometry. Both require `mode=snapshot`.
+- **Native Solidcraft plugin.** `tools/solidcraft_plugin/visualopenems-ports.zip`
+  adds **VisualopenEMS Ports** to the SolidCraft ribbon: `set-port` reads the
+  selected face(s) and writes the metadata, `list-ports` and `remove-port`
+  manage the stored block. Built against SolidCraft's `craft:plugin@0.2.0` WIT;
+  tested with `plugin check` and `plugin test`.
+- **Face-based ports from snapshots.** The Solidcraft import dialog lists every
+  snapshot face with body, area, centroid and normal/axis. One face can become
+  a lumped line, MSL, rectangular or circular waveguide suggestion; two faces
+  become a lumped port between their centroids. Generated ports are stored as
+  `SolidcraftSpec.options["extra_ports"]`, merged with manifest ports and
+  restored on re-import via `source_face`/`source_body`.
+- **Solidcraft parameter sweeps.** `tools/solidcraft_sweep.py` re-exports a
+  snapshot package per parameter point, imports it, runs openEMS and writes
+  `sweep.json`, `sweep.csv`, `sweep.png`, per-point S-parameter plots,
+  Touchstone copies and a summary. Planning is the default; solver runs need
+  `--run` (plus `--yes` for automation), `--resume` skips completed points.
+  MCP: `voems_solidcraft_sweep` returns the point list without `confirm=true`
+  and starts an asynchronous job with it; `setup_only` validates export/import
+  without a solver.
+- **`tools/solidcraft_export.py`** builds a handoff package from a Solidcraft
+  design (`snapshot`, `step` or `stl`) with optional parameter overrides,
+  EM material mapping and port JSON.
+- **Contract:** `docs/SOLIDCRAFT_INTEGRATION_PLAN_DE.md` and
+  `docs/schemas/solidcraft-openems-v1.schema.json` (+ example).
+
+### Changed
+
+- Solidcraft materials are mapped explicitly to EM materials. Dielectrics
+  without epsilon/tan-delta are refused rather than guessed; `infer_materials`
+  only recognises obvious metal names.
+
+### Documentation (help and manuals)
+
+- **In-app Help (`app/ui/tab_help.py`):** new **ODB++ Import** topic (add-on
+  installation/removal, menus, supported product model, dialog options,
+  cutout/copper layers, auto-mesh thresholds, background threads, `OdbppSpec`,
+  MCP, limits). **Geometry** now documents the grouped/collapsed tree, native
+  arrows, geometry-group visibility checkboxes, Materials/Ports subgroups,
+  ODB++ import and **Ports from ODB++**; **Mesh Viewer** documents the
+  background automatic mesh build; **3D Design** documents **Mesh edges**
+  (default off, context menu, high-contrast exception, pop-out sync).
+  `Help -> ODB++ add-on...` now opens the new help topic and logs the add-on
+  installation status/path.
+- **Manuals `ANLEITUNG_DE.md` / `ANLEITUNG_EN.md`:** grouped project tree in
+  §3, ODB++ add-on section §5.13 (installation, menus, supported model,
+  cutout/layer selection, automatic mesh fallback, background import, project
+  storage, MCP, limits), background Mesh Viewer auto-build in §6.2, new §6.3
+  **3D Design** with **Mesh edges**, and ODB++/Solidcraft import rows in the
+  §12.8 overview table. Generated `.docx`/`.odt` siblings regenerated.
+- **Other docs:** `MCP_INTEGRATION_EN/DE.md` list `odbpp` (and Solidcraft) with
+  `OdbppSpec` cutout/layer/auto-mesh options and tar handling;
+  `MCP_PROTOTYPE_EN/DE.md` detail the OdbppSpec fields; `ODBPP_ADDON_EN/DE.md`
+  and the add-on `LIESMICH_ODBPP_ADDON.txt` use the actual menu labels, grouped
+  tree behavior and 3D Design mesh-edge default; README updated accordingly.
+
 ## [0.24.3] - 2026-12-13
 
 ### Added

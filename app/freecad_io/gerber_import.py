@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from shapely import affinity
+from shapely import affinity, prepare
 from shapely.geometry import Polygon, box
 from shapely.ops import triangulate, unary_union
 
@@ -357,6 +357,10 @@ def _filled_polygons(poly: Polygon) -> list[Polygon]:
     """
     if not poly.interiors:
         return [poly]
+    # A copper pour with hundreds of holes can have thousands of candidate
+    # Delaunay triangles; testing each representative point against an
+    # unprepared polygon is ~40x slower than using prepared GEOS predicates.
+    prepare(poly)
     tris = [
         tri
         for tri in triangulate(poly)

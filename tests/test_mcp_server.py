@@ -58,6 +58,7 @@ TOOLS = {
     "voems_mesh_refine",
     "voems_simulation_run",
     "voems_sweep_run",
+    "voems_solidcraft_sweep",
     "voems_job_status",
     "voems_job_cancel",
     "voems_bridge_status",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import zipfile
 from dataclasses import dataclass
@@ -16,12 +17,18 @@ from app.freecad_io.cst_import import (
     inspect_cst_package,
 )
 from app.freecad_io.freecad_mesh import tessellate_cad_to_meshes
+from app.freecad_io.solidcraft_import import (
+    SOLIDCRAFT_FORMAT,
+    SolidcraftImportOptions,
+    import_solidcraft_package,
+    inspect_solidcraft_package,
+)
 from app.freecad_io.stl_import import load_stl_meshes, stl_primitives_from_meshes
 from app.mcp.session import SessionError
 from app.models.project import GeomAssignment, GeometryFile, Project
 
 _MESH_FORMATS = {"stl", "obj", "json"}
-_BOARD_FORMATS = {"cst", "gerber", "kicad"}
+_BOARD_FORMATS = {"cst", "gerber", "kicad", "odbpp"}
 _GERBER_SUFFIXES = {
     ".gbr",
     ".gtl",
@@ -50,16 +57,40 @@ def _source_stem(source: Path) -> str:
     return source.stem or source.name or "geometry"
 
 
-def _copy_source(source: Path, geometry_root: Path, copy_into_project: bool) -> Path:
+def _copy_source(
+    source: Path,
+    geometry_root: Path,
+    copy_into_project: bool,
+    *,
+    fmt: str = "",
+) -> Path:
     if not copy_into_project:
         return source
     geometry_root.mkdir(parents=True, exist_ok=True)
     stem = _source_stem(source)
     if source.is_file() and source.suffix.lower() == ".json":
-        # A manifest references sibling mesh files; copy the manifest and the
-        # mesh files next to it, not the whole folder (which may contain the
-        # project itself).
         target_dir = geometry_root / stem
+        if fmt == "solidcraft":
+            # A Solidcraft manifest references stl/ subfolders and an optional
+            # snapshot/STEP next to it.  Copy the whole package folder.
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for item in source.parent.iterdir():
+                if item.name.startswith("."):
+                    continue
+                target = target_dir / item.name
+                if item.is_dir():
+                    shutil.copytree(
+                        item,
+                        target,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                    )
+                elif item.is_file():
+                    shutil.copy2(item, target)
+            return target_dir / source.name
+        # A CST manifest references sibling mesh files; copy the manifest and
+        # the mesh files next to it, not the whole folder (which may contain the
+        # project itself).
         target_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target_dir / source.name)
         for item in source.parent.iterdir():
@@ -77,13 +108,64 @@ def _copy_source(source: Path, geometry_root: Path, copy_into_project: bool) -> 
     return target
 
 
+def _is_odbpp_matrix_name(name: str) -> bool:
+    normalized = str(name).replace("\\", "/").strip("/").lower()
+    return normalized == "matrix/matrix" or normalized.endswith("/matrix/matrix")
+
+
+def _contains_odbpp_matrix(base: Path, *, max_depth: int = 2) -> bool:
+    """True when ``base`` (or a nested folder) contains matrix/matrix."""
+    if (base / "matrix" / "matrix").is_file():
+        return True
+    try:
+        children = [c for c in base.iterdir() if c.is_dir()]
+    except OSError:
+        return False
+    depth = 1
+    while children and depth <= max_depth:
+        next_level: list[Path] = []
+        for child in children:
+            if (child / "matrix" / "matrix").is_file():
+                return True
+            if depth < max_depth:
+                try:
+                    next_level.extend(c for c in child.iterdir() if c.is_dir())
+                except OSError:
+                    continue
+        children = next_level
+        depth += 1
+    return False
+
+
 def _zip_format(source: Path) -> str | None:
     try:
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
     except (OSError, zipfile.BadZipFile):
         return None
+    if any(_is_odbpp_matrix_name(name) for name in names):
+        return "odbpp"
     basenames = {Path(name).name.lower() for name in names}
+    if any(
+        name in basenames
+        for name in ("solidcraft_openems.json", "solidcraft_manifest.json")
+    ):
+        return "solidcraft"
+    if "manifest.json" in basenames:
+        try:
+            with zipfile.ZipFile(source) as archive:
+                for name in names:
+                    if Path(name).name.lower() != "manifest.json":
+                        continue
+                    data = json.loads(archive.read(name).decode("utf-8-sig"))
+                    if (
+                        isinstance(data, dict)
+                        and str(data.get("format") or "") == SOLIDCRAFT_FORMAT
+                    ):
+                        return "solidcraft"
+                    break
+        except Exception:  # noqa: BLE001
+            pass
     if any(name in basenames for name in CST_MANIFEST_NAMES):
         return "cst"
     if any(Path(name).suffix.lower() in _GERBER_SUFFIXES for name in names):
@@ -93,11 +175,34 @@ def _zip_format(source: Path) -> str | None:
 
 def _normalize_format(source: Path, requested: str) -> str:
     fmt = str(requested or "auto").strip().lower()
+    if fmt in {"odbpp", "odb++", "odb"}:
+        return "odbpp"
+    if fmt in {"solidcraft", "solidcraft-package", "solidcraft_openems"}:
+        return "solidcraft"
     if fmt in {"step", "stp"}:
         return "step"
     if fmt == "auto":
         if source.is_dir():
+            if _contains_odbpp_matrix(source):
+                return "odbpp"
             names = {item.name.lower() for item in source.iterdir() if item.is_file()}
+            if any(
+                name in names
+                for name in ("solidcraft_openems.json", "solidcraft_manifest.json")
+            ):
+                return "solidcraft"
+            if "manifest.json" in names:
+                try:
+                    data = json.loads(
+                        (source / "manifest.json").read_text(encoding="utf-8-sig")
+                    )
+                    if (
+                        isinstance(data, dict)
+                        and str(data.get("format") or "") == SOLIDCRAFT_FORMAT
+                    ):
+                        return "solidcraft"
+                except Exception:  # noqa: BLE001
+                    pass
             if any(name in names for name in CST_MANIFEST_NAMES):
                 return "cst"
             if any(item.suffix.lower() in _GERBER_SUFFIXES for item in source.iterdir() if item.is_file()):
@@ -110,8 +215,9 @@ def _normalize_format(source: Path, requested: str) -> str:
                 return detected
             raise SessionError(
                 "E_FORMAT",
-                "ZIP contains neither a CST manifest nor Gerber/Excellon files.",
-                hint="Pass format='cst' or format='gerber' explicitly.",
+                "ZIP contains no recognised board/geometry package "
+                "(CST manifest, Gerber/Excellon, ODB++ matrix/matrix).",
+                hint="Pass format='cst', format='gerber' or format='odbpp' explicitly.",
             )
         if suffix == ".kicad_pcb":
             return "kicad"
@@ -128,20 +234,42 @@ def _normalize_format(source: Path, requested: str) -> str:
         if suffix == ".fcstd":
             return "fcstd"
         if suffix == ".json":
+            try:
+                data = json.loads(source.read_text(encoding="utf-8-sig"))
+                if (
+                    isinstance(data, dict)
+                    and str(data.get("format") or "") == SOLIDCRAFT_FORMAT
+                ):
+                    return "solidcraft"
+            except Exception:  # noqa: BLE001 - let the normal importer report it
+                pass
             return "json"
         if suffix in {".stl", ".obj"}:
             return suffix.lstrip(".")
         raise SessionError(
             "E_FORMAT",
             f"Unsupported geometry source: {source.suffix or source.name}",
-            hint="Use STEP, STP, FCStd, STL, OBJ, CST package, Gerber or KiCad.",
+            hint="Use STEP, STP, FCStd, STL, OBJ, CST package, Gerber, KiCad, ODB++ or Solidcraft.",
         )
-    if fmt in {"fcstd", "step", "stl", "obj", "json", "cst", "gerber", "kicad"}:
+    if fmt in {
+        "fcstd",
+        "step",
+        "stl",
+        "obj",
+        "json",
+        "cst",
+        "gerber",
+        "kicad",
+        "solidcraft",
+    }:
         return fmt
     raise SessionError(
         "E_UNSUPPORTED",
         f"Geometry format '{fmt}' is not implemented in this prototype.",
-        hint="Supported: STEP/STP, FCStd, STL, OBJ, JSON, CST, Gerber and KiCad.",
+        hint=(
+            "Supported: STEP/STP, FCStd, STL, OBJ, JSON, CST, Gerber, KiCad, "
+            "ODB++ and Solidcraft packages."
+        ),
     )
 
 
@@ -291,6 +419,56 @@ def _board_import(
         )
         primitives = list(result.primitives)
         object_names = [str(item.get("name")) for item in primitives if item.get("name")]
+    elif fmt == "odbpp":
+        from app.addons import activate_odbpp_addon, find_odbpp_addon
+
+        status = find_odbpp_addon()
+        if status.info is None:
+            raise SessionError(
+                "E_IMPORT",
+                "ODB++ add-on is not installed.",
+                hint=(
+                    "Install VisualopenEMS_ODBPP_v<version>.zip via "
+                    "Help -> Install ODB++ add-on... or extract it into "
+                    "plugins/odbpp next to the executable."
+                ),
+            )
+        active, error = activate_odbpp_addon(status.info)
+        if not active:
+            raise SessionError(
+                "E_ENGINE", f"ODB++ add-on could not be activated: {error}"
+            )
+        try:
+            from app.odbpp.importer import (
+                apply_odbpp_to_project,
+                import_odbpp,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise SessionError(
+                "E_ENGINE", f"ODB++ importer unavailable: {exc}"
+            ) from exc
+        try:
+            result = import_odbpp(
+                import_source,
+                project_copy.odbpp.import_options(),
+                mesh_dir=mesh_dir,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise SessionError(
+                "E_IMPORT", f"ODB++ import failed: {exc}"
+            ) from exc
+        warnings.extend(result.warnings)
+        if not result.ok:
+            raise SessionError(
+                "E_IMPORT",
+                "ODB++ product model produced no primitives.",
+                details={"warnings": list(result.warnings)},
+            )
+        apply_odbpp_to_project(
+            project_copy, result, import_source, project_copy.odbpp
+        )
+        primitives = list(result.primitives)
+        object_names = [str(item.get("name")) for item in primitives if item.get("name")]
     else:  # pragma: no cover - guarded by the caller
         raise SessionError("E_UNSUPPORTED", f"Unsupported board format: {fmt}")
 
@@ -358,6 +536,7 @@ def import_geometry(
     mesh_dir: Path,
     freecad_cmd: str,
     linear_deflection: float = 0.15,
+    solidcraft_options: dict[str, Any] | None = None,
 ) -> GeometryImportResult:
     fmt = _normalize_format(source, requested_format)
     if priority < 0:
@@ -368,15 +547,81 @@ def import_geometry(
     warnings: list[str] = []
     mesh_dir.mkdir(parents=True, exist_ok=True)
 
-    import_source = _copy_source(source, geometry_root, copy_into_project)
+    import_source = _copy_source(
+        source, geometry_root, copy_into_project, fmt=fmt
+    )
     if import_source != source:
         warnings.append(f"Copied geometry into {import_source}")
+
+    if fmt == "solidcraft":
+        inspection = inspect_solidcraft_package(import_source, work_dir=mesh_dir)
+        warnings.extend(inspection.warnings)
+        if not inspection.ok:
+            raise SessionError(
+                "E_IMPORT",
+                "Solidcraft package is invalid.",
+                details={
+                    "errors": list(inspection.errors),
+                    "warnings": list(inspection.warnings),
+                },
+            )
+        import_options = SolidcraftImportOptions()
+        for key, value in (solidcraft_options or {}).items():
+            if hasattr(import_options, key):
+                setattr(import_options, key, value)
+        import_options.linear_deflection = float(linear_deflection)
+        if replace and not (solidcraft_options or {}).get("import_mode"):
+            import_options.import_mode = "replace_geometry"
+        result = import_solidcraft_package(
+            project,
+            inspection,
+            import_options,
+            mesh_dir=mesh_dir,
+            freecad_cmd=freecad_cmd,
+        )
+        geometry_file = next(
+            (
+                item
+                for item in result.project.geometry_files
+                if item.format == "solidcraft"
+                and Path(item.path).name == Path(inspection.manifest_path).name
+            ),
+            result.project.geometry_files[-1]
+            if result.project.geometry_files
+            else GeometryFile(path=str(import_source), format="solidcraft"),
+        )
+        imported_objects = [
+            {
+                "name": item.get("name"),
+                "format": "solidcraft",
+                "triangles": int(
+                    item.get("triangle_count", 0)
+                    or 0
+                ),
+                "bounds_mm": {
+                    "min": list(item.get("start") or [0, 0, 0]),
+                    "max": list(item.get("stop") or [0, 0, 0]),
+                },
+                "primitive_kind": item.get("kind"),
+                "material": item.get("material"),
+                "priority": item.get("priority"),
+            }
+            for item in result.primitives
+        ]
+        return GeometryImportResult(
+            project=result.project,
+            primitives=list(result.project.primitives or []),
+            imported_objects=imported_objects,
+            geometry_file=geometry_file,
+            mesh_paths=list(result.mesh_paths),
+            warnings=warnings + list(result.warnings),
+        )
 
     if fmt in _BOARD_FORMATS:
         if material != "copper" or priority != 10 or linear_deflection != 0.15:
             warnings.append(
                 "material/priority/linear_deflection are ignored for "
-                "CST/Gerber/KiCad; their own materials and stackup win."
+                "CST/Gerber/KiCad/ODB++; their own materials and stackup win."
             )
         return _board_import(project, import_source, fmt, mesh_dir, warnings)
 

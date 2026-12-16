@@ -256,7 +256,10 @@ def finish_sweep(
                     candidate = _partial_sparams(point.work_dir)
             else:
                 candidate = _partial_sparams(point.work_dir)
-                point.status = "complete" if candidate else "failed"
+                # A failed/preparation-error point stays failed even when a
+                # partial S-parameter file exists; the artifact is still kept.
+                if point.status != "failed":
+                    point.status = "complete" if candidate else "failed"
         except Exception as exc:  # noqa: BLE001 - one point must not kill the sweep
             point.status = "failed"
             point.error = str(exc)

@@ -28,6 +28,11 @@ from app.ai.knowledge import (
 from app.ai.preflight import PreflightReport, preflight
 from app.ai.project_patch import apply_project_patch, parse_project_patch
 from app.ai.templates import templates
+from app.freecad_io.solidcraft_sweep import (
+    expand_parameter_grid,
+    plan_solidcraft_sweep,
+    prepare_solidcraft_point,
+)
 from app.gui_bridge import BridgeError, GuiBridgeClient, same_path
 from app.mcp.exports import (
     safe_basename,
@@ -985,6 +990,18 @@ class McpService:
                 "include_materials",
                 "include_ports",
                 "suggest_ports",
+                "import_mode",
+                "replace_ports",
+                "unmapped_material",
+                "infer_materials",
+                "allow_missing_bodies",
+                "require_excitation",
+                "max_triangles_per_body",
+                "sheet_thickness_mm",
+                "use_primitives",
+                "material_map",
+                "extra_ports",
+                "copy_geometry_into_project",
             }
         )
         for key in ignored:
@@ -1010,6 +1027,24 @@ class McpService:
             mesh_dir.mkdir(parents=True, exist_ok=True)
             copy_flag = copy_into_project
 
+        solidcraft_options = {
+            key: opts[key]
+            for key in (
+                "import_mode",
+                "replace_ports",
+                "unmapped_material",
+                "infer_materials",
+                "allow_missing_bodies",
+                "require_excitation",
+                "max_triangles_per_body",
+                "sheet_thickness_mm",
+                "use_primitives",
+                "material_map",
+                "extra_ports",
+                "copy_geometry_into_project",
+            )
+            if key in opts
+        }
         try:
             result = import_geometry(
                 project,
@@ -1023,6 +1058,7 @@ class McpService:
                 mesh_dir=mesh_dir,
                 freecad_cmd=freecad_cmd,
                 linear_deflection=linear_deflection,
+                solidcraft_options=solidcraft_options,
             )
         finally:
             if dry_run:
@@ -1736,6 +1772,285 @@ class McpService:
             project_id=project.project_id,
             revision=revision,
             warnings=_preflight_warnings(report) + bridge_warnings,
+            next_actions=["voems_job_status"],
+        )
+
+    @_handle_errors
+    def solidcraft_sweep(
+        self,
+        confirm: bool = False,
+        package: str = "",
+        path: str | None = None,
+        design: str | None = None,
+        points: list[dict[str, Any]] | None = None,
+        parameters: dict[str, list[float]] | None = None,
+        setup_only: bool = False,
+        collect_nf2ff: bool = False,
+        collect_fields: bool = False,
+        stop_on_error: bool = True,
+        tolerance: float = 0.0005,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """Plan a Solidcraft parameter sweep; confirm=true starts the solver job."""
+        package_text = str(package or "").strip()
+        if not package_text:
+            raise SessionError(
+                "E_SCHEMA",
+                "package must point to a Solidcraft snapshot handoff package.",
+            )
+        if points and parameters:
+            raise SessionError(
+                "E_SCHEMA", "pass either points or parameters, not both."
+            )
+        if not points and not parameters:
+            raise SessionError(
+                "E_SCHEMA",
+                "pass points (list of parameter objects) or parameters "
+                "(name -> list of values).",
+            )
+        package_path = self.manager.resolve(package_text)
+        project_path, project = self.manager.load(path)
+        self.manager.require_writable(project_path)
+        bridge_warnings: list[str] = []
+        self._bridge_guard(project_path, bridge_warnings, writing=True)
+        project = copy.deepcopy(project)
+
+        point_input: list[dict[str, Any]] | list[tuple[dict[str, float], str]]
+        if parameters:
+            try:
+                grid = expand_parameter_grid(parameters)
+            except (TypeError, ValueError) as exc:
+                raise SessionError("E_SCHEMA", str(exc)) from exc
+            point_input = [
+                (
+                    values,
+                    ", ".join(f"{key}={value:g}" for key, value in values.items()),
+                )
+                for values in grid
+            ]
+        else:
+            point_input = list(points or [])
+
+        design_path = self.manager.resolve(design) if design else None
+        nominal_out = project_work_dir(project_path) / "solidcraft-sweep-plan"
+        try:
+            plan = plan_solidcraft_sweep(
+                package_path,
+                nominal_out,
+                point_input,
+                design=design_path,
+                tolerance=float(tolerance),
+                collect_nf2ff=bool(collect_nf2ff),
+                collect_fields=bool(collect_fields),
+                stop_on_error=bool(stop_on_error),
+            )
+            plan.design = self.manager.resolve(plan.design)
+        except (TypeError, ValueError) as exc:
+            raise SessionError(
+                "E_VALIDATION",
+                f"Solidcraft sweep planning failed: {exc}",
+                hint="Check the package mode (snapshot), design and points.",
+            ) from exc
+
+        point_data = [
+            {
+                "index": point.index,
+                "label": point.label,
+                "values": dict(point.values),
+                "status": point.status,
+            }
+            for point in plan.points
+        ]
+        spec_data = {
+            "design": str(plan.design),
+            "package": str(plan.package),
+            "target": plan.spec.target,
+            "target_kind": plan.spec.target_kind,
+            "parameters": dict(plan.spec.parameters),
+            "point_count": len(plan.points),
+            "collect_nf2ff": bool(collect_nf2ff),
+            "collect_fields": bool(collect_fields),
+            "stop_on_error": bool(stop_on_error),
+        }
+        if setup_only:
+            work_dir = project_work_dir(project_path)
+            store = ProjectStore(work_dir)
+            staging = store.new_staging("setup")
+            prepared = 0
+            failed = 0
+            items: list[dict[str, Any]] = []
+            plan = plan_solidcraft_sweep(
+                package_path,
+                staging,
+                point_input,
+                design=plan.design,
+                tolerance=float(tolerance),
+                collect_nf2ff=bool(collect_nf2ff),
+                collect_fields=bool(collect_fields),
+                stop_on_error=bool(stop_on_error),
+            )
+            for point in plan.points:
+                try:
+                    script = prepare_solidcraft_point(
+                        plan,
+                        point,
+                        base_project=project,
+                        import_options=(
+                            project.solidcraft.import_options()
+                            if project.solidcraft.source
+                            else None
+                        ),
+                    )
+                except Exception as exc:  # noqa: BLE001 - report all points
+                    point.status = "failed"
+                    point.error = str(exc)
+                    failed += 1
+                    items.append(
+                        {
+                            "index": point.index,
+                            "label": point.label,
+                            "values": dict(point.values),
+                            "status": "failed",
+                            "error": str(exc),
+                        }
+                    )
+                    continue
+                prepared += 1
+                items.append(
+                    {
+                        "index": point.index,
+                        "label": point.label,
+                        "values": dict(point.values),
+                        "status": "prepared",
+                        "script": str(script),
+                        "project": str(point.project_path),
+                    }
+                )
+            return ok(
+                {
+                    "planned": True,
+                    "setup_only": True,
+                    "staging": str(staging),
+                    "prepared": prepared,
+                    "failed": failed,
+                    "points": items,
+                    "spec": spec_data,
+                },
+                project_id=project.project_id,
+                warnings=bridge_warnings,
+                next_actions=["voems_solidcraft_sweep"],
+            )
+
+        if not confirm:
+            return ok(
+                {
+                    "planned": True,
+                    "requires_confirmation": True,
+                    "point_count": len(plan.points),
+                    "points": point_data,
+                    "spec": spec_data,
+                },
+                project_id=project.project_id,
+                warnings=(
+                    bridge_warnings
+                    + [
+                        "No solver was started. Repeat with confirm=true "
+                        "to run the sweep."
+                    ]
+                ),
+                next_actions=["voems_solidcraft_sweep"],
+            )
+
+        try:
+            settings = AppSettings.load()
+        except Exception as exc:  # noqa: BLE001
+            raise SessionError(
+                "E_ENGINE",
+                f"Could not load the application settings: {exc}",
+                hint="Start the GUI once or check app_settings.json.",
+            ) from exc
+        python = Path(str(settings.simulation_python or "").strip())
+        if not python.is_file():
+            raise SessionError(
+                "E_ENGINE",
+                f"Simulation Python not found: {python or '(empty)'}",
+                hint="Set Tools -> Settings -> Paths -> Simulation Python in the app.",
+            )
+        busy = self.jobs.busy_for(project_path)
+        if busy is not None:
+            raise SessionError(
+                "E_BUSY",
+                "A simulation is already running for this project.",
+                hint="Wait for the job or cancel it first.",
+                details={"job_id": busy.job_id},
+            )
+
+        work_dir = project_work_dir(project_path)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        store = ProjectStore(work_dir)
+        staging = store.new_staging("run")
+        try:
+            plan = plan_solidcraft_sweep(
+                package_path,
+                staging,
+                point_input,
+                design=plan.design,
+                tolerance=float(tolerance),
+                collect_nf2ff=bool(collect_nf2ff),
+                collect_fields=bool(collect_fields),
+                stop_on_error=bool(stop_on_error),
+            )
+            import_options = (
+                project.solidcraft.import_options()
+                if project.solidcraft.source
+                else None
+            )
+            revision = revision_for_project(project, project_path)
+            job = self.jobs.start_solidcraft_sweep(
+                project_path=project_path,
+                project=project,
+                work_dir=work_dir,
+                staging=staging,
+                settings=settings,
+                spec=plan.spec,
+                points=plan.points,
+                steps=plan.steps,
+                plan=plan,
+                import_options=import_options,
+                freecad_cmd=str(settings.freecad_cmd or ""),
+                label=str(label or ""),
+                commit=True,
+                project_revision=revision,
+            )
+        except SessionError:
+            try:
+                store.discard(staging)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        except Exception as exc:  # noqa: BLE001
+            try:
+                store.discard(staging)
+            except Exception:  # noqa: BLE001
+                pass
+            raise SessionError(
+                "E_VALIDATION",
+                f"Solidcraft sweep could not be started: {exc}",
+            ) from exc
+        return ok(
+            {
+                "job_id": job.job_id,
+                "run_id": job.run_id,
+                "state": job.state,
+                "point_count": len(plan.points),
+                "points": point_data,
+                "spec": spec_data,
+                "project_revision": revision,
+                "started_at": job.started_at,
+            },
+            project_id=project.project_id,
+            revision=revision,
+            warnings=bridge_warnings,
             next_actions=["voems_job_status"],
         )
 

@@ -24,11 +24,12 @@ in `MCP_TUTORIAL_DE.md`.
 | `voems_knowledge_search` | lokale OpenEMS-/VisualopenEMS-Doku durchsuchen | fertig |
 | `voems_project_get` | Projektzustand lesen | fertig |
 | `voems_project_patch` | strukturierte Änderung, standardmäßig als Vorschau | fertig |
-| `voems_geometry_import` | STL/OBJ/STEP/FCStd/CST/Gerber/KiCad importieren | fertig |
+| `voems_geometry_import` | STL/OBJ/STEP/FCStd/CST/Gerber/KiCad/ODB++ importieren | fertig |
 | `voems_mesh_validate` | Preflight und optional easyMesh-Bau | fertig |
 | `voems_mesh_refine` | Auto- oder manuelle Gitterlinien | fertig |
 | `voems_simulation_run` | openEMS-Lauf starten oder Setup (CSX/Mesh) bauen | fertig |
 | `voems_sweep_run` | Variablen-/Phasensweep als ein Job | fertig |
+| `voems_solidcraft_sweep` | Solidcraft-Parametersweep planen oder als Job starten | fertig |
 | `voems_job_status` | Status, Fortschritt, Log und Ergebnis lesen | fertig |
 | `voems_job_cancel` | Lauf abbrechen | fertig |
 | `voems_results_summary` | Report, S-Parameter und NF2FF zusammenfassen | fertig |
@@ -41,7 +42,7 @@ Damit möglich:
 - Öffnen und Aktivieren vorhandener Projekte, wahlweise schreibgeschützt
 - Lesen und Ändern von Variablen, Materialien, Primitives, Ports, Mesh und Solver
 - Änderungen mit Diff, Preflight und Revisionsprüfung
-- Import von STL, OBJ, STEP/STP, FCStd, Mesh-Manifesten, CST-Paketen, Gerber/Excellon und KiCad-Boards, optional kopiert ins Projekt
+- Import von STL, OBJ, STEP/STP, FCStd, Mesh-Manifesten, CST-Paketen, Gerber/Excellon, KiCad-Boards und ODB++-Produktmodellen (optionales Add-on), optional kopiert ins Projekt
 - strukturelle Mesh-Prüfung und easyMesh-Bau mit Critical Cells
 - automatische Gap-Refine-Vorschläge und manuelle Gitterlinien
 - echte openEMS-Läufe mit Status, Fortschritt und Abbruch
@@ -376,7 +377,7 @@ Parameter: `path`, `set_active`, `read_only`, `live`.
 - Öffnet eine Projektdatei oder einen Ordner mit genau einer `.fcsim.json`.
 - `set_active=false` liest das Projekt, ohne das aktive Projekt zu wechseln.
 - `live=true` öffnet das Projekt zusätzlich in der laufenden GUI. Die Bridge verweigert das Öffnen bei ungespeicherten Änderungen, gestagten Ergebnissen, laufender Simulation, laufendem Mesh-Bau oder offenem ModalDialog; das Tool bleibt dann erfolgreich und liefert eine Warnung mit dem Grund.
-- `read_only=true` merkt sich das Projekt als schreibgeschützt. `voems_project_patch`, `voems_geometry_import`, `voems_mesh_refine`, `voems_simulation_run` und `voems_sweep_run` antworten dann mit `E_READ_ONLY`, auch bei `dry_run=true`.
+- `read_only=true` merkt sich das Projekt als schreibgeschützt. `voems_project_patch`, `voems_geometry_import`, `voems_mesh_refine`, `voems_simulation_run`, `voems_sweep_run` und `voems_solidcraft_sweep` antworten dann mit `E_READ_ONLY`, auch bei `dry_run=true`.
 - Lesende Tools (`voems_project_get`, `voems_mesh_validate`, `voems_results_summary`, `voems_diagnose_run`, `voems_results_export`) bleiben erlaubt.
 - `read_only=false` hebt den Schutz wieder auf; neu angelegte Projekte sind nie schreibgeschützt.
 
@@ -384,7 +385,7 @@ Parameter: `path`, `set_active`, `read_only`, `live`.
 
 Parameter: `source_path`, `path`, `format`, `options`, `dry_run`.
 
-- Formate: `auto`, `stl`, `obj`, `step`/`stp`, `fcstd`, `json` (Mesh-Manifest), `cst` (Paketordner/-ZIP), `gerber` (Ordner/ZIP/Einzeldatei) und `kicad` (`.kicad_pcb`).
+- Formate: `auto`, `stl`, `obj`, `step`/`stp`, `fcstd`, `json` (Mesh-Manifest), `cst` (Paketordner/-ZIP), `gerber` (Ordner/ZIP/Einzeldatei), `kicad` (`.kicad_pcb`) und `odbpp` (ODB++-Produktmodell-Ordner/-ZIP/tar mit `matrix/matrix`; Aliase `odb++`, `odb`; Ordner/ZIPs werden automatisch erkannt, für tar/tar.gz `format="odbpp"` angeben). ODB++ nutzt das optionale Add-on unter `plugins/odbpp` neben der EXE (bzw. `addons/odbpp` im Quell-Checkout) und die `OdbppSpec`-Optionen des Projekts, darunter `cutout_bounds_mm` (`[x_min, y_min, x_max, y_max]` in ODB++-Original-mm, Y-up), `selected_copper_layers`, `copper_mode` (`sheet`/`prism`/`mesh`), `auto_mesh_threshold` (Default 1500 Dreiecke) und `auto_mesh_max_primitives` (Default 128 Teile; `0` deaktiviert jeweils den Auslöser).
 - `options.material` (Default `copper`), `options.priority` (Default 10),
   `options.replace`, `options.copy_into_project` (Default `true`),
   `options.linear_deflection` (Default 0.15).
@@ -435,7 +436,27 @@ Parameter: `confirm`, `path`, `target_kind`, `target`, `values`, `full_smatrix`,
 - Ein erfolgreicher Sweep wird als **ein** Run mit `sweep.json` committet.
 - Der Job läuft asynchron; `voems_job_status` liefert Punkt- und Schrittstatus.
 
-### 5.15 `voems_results_export`
+### 5.15 `voems_solidcraft_sweep`
+
+Parameter: `confirm`, `package`, `path`, `design`, `points`, `parameters`,
+`setup_only`, `collect_nf2ff`, `collect_fields`, `stop_on_error`, `tolerance`,
+`label`.
+
+- `package` ist ein Solidcraft-Snapshot-Handoff-Paket; `path` ist das
+  Basisprojekt.
+- `parameters={"L": [10, 12, 14]}` erzeugt ein kartesisches Raster;
+  `points=[{"L": 10, "W": 5}, ...]` übergibt explizite Punkte.
+- `confirm=false` liefert nur die Punkteliste (`requires_confirmation=true`);
+  es wird kein Solver gestartet.
+- `confirm=true` startet einen asynchronen Job; `voems_job_status` pollt ihn.
+- `setup_only=true` exportiert und importiert alle Punkte ohne Solver und
+  behält den Staging-Ordner zur Prüfung.
+- Ergebnisse: `sweep.json`, `sweep.csv`, `sweep.png`, `sweep_summary.json`,
+  `plots/point-NNN.png` und `touchstone/point-NNN.sNp`.
+- Grenze: ein Lauf pro Punkt mit dem im Manifest angeregten Port; eine
+  vollständige Mehrport-S-Matrix pro Punkt ist noch nicht automatisiert.
+
+### 5.16 `voems_results_export`
 
 Parameter: `path`, `job_id`, `run_id`, `format`, `output_dir`, `basename`.
 
@@ -445,7 +466,7 @@ Parameter: `path`, `job_id`, `run_id`, `format`, `output_dir`, `basename`.
 - `report` kopiert `report.txt`/`report.json` bzw. `sweep_report.txt`/`sweep.json`.
 - `png` benötigt `matplotlib` in `.venv-mcp` (in `requirements-mcp.txt` enthalten).
 
-### 5.16 `voems_bridge_status`
+### 5.17 `voems_bridge_status`
 
 Keine Parameter. Read-only.
 
@@ -458,7 +479,7 @@ Keine Parameter. Read-only.
 - Hat die GUI ungespeicherte Änderungen am Zielprojekt, verweigern **headless** schreibende Tools die Arbeit mit `E_GUI_DIRTY`; `dry_run=true` liefert weiterhin eine Vorschau mit Warnung. Bei laufender GUI-Simulation, Mesh-Bau oder ModalDialog kommt `E_GUI_BUSY`.
 - `--no-gui-bridge` schaltet die Bridge-Erkennung im MCP-Server ab.
 
-### 5.17 `voems_knowledge_search`
+### 5.18 `voems_knowledge_search`
 
 Parameter: `query`, `limit` (1–10, Default 6), `max_chars` (1200–24000,
 Default 8000), `refresh` (Default `false`).
@@ -554,7 +575,7 @@ Die Tests decken ab:
 - stabile Revision auch für Altprojekte ohne `project_id`
 - STL-Import als Vorschau und angewendet, Kollisionen und `replace`
 - STEP-Import über FreeCADCmd (manueller Smoke-Test)
-- CST-Paket, Gerber/Excellon und KiCad-Board importiert
+- CST-Paket, Gerber/Excellon, KiCad-Board und ODB++-Produktmodell importiert
 - strukturelle Mesh-Prüfung und easyMesh-Bau
 - manuelles Mesh-Refine, Zusammenführen, Ersetzen und Auto-Gap-Suche
 - `read_only`: blockierte Schreib-Tools und erneute Freigabe
@@ -577,8 +598,9 @@ Der Lauf endete erwartungsgemäß mit einer Warnung (nicht konvergiert), nicht
 mit einem Tool-Fehler. Ein Lauf mit 120 Zeitschritten zeigte den erwarteten
 `CalcPort`-Fehler; die Diagnose erkannte ihn. Ein STEP-Dipol wurde über
 FreeCADCmd importiert (drei Objekte, zwei Dreiecksnetze und eine analytische
-Fläche). CST-, Gerber- und KiCad-Importe wurden mit generierten Fixtures
-getestet (Manifest + STL, KiCad-Gerber-Set, `.kicad_pcb`).
+Fläche). CST-, Gerber-, KiCad- und ODB++-Importe wurden mit generierten Fixtures
+getestet (Manifest + STL, KiCad-Gerber-Set, `.kicad_pcb`, ODB++-Produktmodelle
+mit Matrix/Profil/Features/Drill/Netzliste).
 
 ---
 
@@ -652,13 +674,13 @@ werden nie automatisch gespeichert.
 | Datei | Inhalt |
 |---|---|
 | `app/mcp/__main__.py` | CLI, `--allow-root`, `--project`, `--job-dir`, `--no-job-persistence`, `--no-gui-bridge`, `--transport`, Logging |
-| `app/mcp/server.py` | FastMCP-Registrierung der siebzehn Tools |
+| `app/mcp/server.py` | FastMCP-Registrierung der achtzehn Tools |
 | `app/mcp/service.py` | Tool-Implementierung, Envelopes, Fehler |
 | `app/mcp/session.py` | Pfadsandbox, Projektanlage, Laden/Speichern |
 | `app/mcp/serialization.py` | JSON-Hülle, Revisionen |
 | `app/mcp/openems_env.py` | DLL-Pfad für openEMS/CSXCAD |
 | `app/mcp/stdio_guard.py` | hält Bibliotheks-`print` von `stdout` fern |
-| `app/mcp/imports.py` | STL/OBJ/STEP/FCStd/CST/Gerber/KiCad-Import, Primitives, Assignments |
+| `app/mcp/imports.py` | STL/OBJ/STEP/FCStd/CST/Gerber/KiCad/ODB++-Import, Primitives, Assignments |
 | `app/mcp/exports.py` | S-Parameter-JSON/CSV-Export |
 | `app/mcp/runs.py` | Run-Suche, Report, S-Parameter, NF2FF, Diagnose |
 | `app/gui_bridge.py` | gemeinsames Bridge-Protokoll, Discovery und MCP-Client |

@@ -89,8 +89,39 @@ def test_menu_structure_and_shortcuts() -> None:
     assert _find(_menu("File"), "Save").shortcut().toString() == "Ctrl+S"
     assert _find(_menu("File"), "Save As\u2026").shortcut().toString() == "Ctrl+Shift+S"
     assert _find(_menu("File"), "Exit").shortcut().toString() == "Ctrl+Q"
-    assert _find(_menu("File"), "Export STEP\u2026") is not None
-    assert _find(_menu("File"), "Import CST Studio Package\u2026") is not None
+    file_menu = _menu("File")
+    assert _labels(file_menu) == [
+        "New Project",
+        "New from Template\u2026",
+        "Open\u2026",
+        "Recent projects",
+        "Save",
+        "Save As\u2026",
+        "",
+        "Import",
+        "Export",
+        "",
+        "Open Work Folder",
+        "",
+        "Exit",
+    ], _labels(file_menu)
+    fimport = _submenu(file_menu, "Import")
+    expected_import = [
+        "Geometry\u2026",
+        "Gerber/Excellon\u2026",
+        "KiCad PCB\u2026",
+    ]
+    if w._odbpp_addon_available:
+        expected_import.append("ODB++\u2026")
+    expected_import += [
+        "CST Studio Package\u2026",
+        "Solidcraft Package\u2026",
+        "",
+        "FreeCAD\u2026",
+    ]
+    assert _labels(fimport) == expected_import, _labels(fimport)
+    fexport = _submenu(file_menu, "Export")
+    assert _labels(fexport) == ["STEP\u2026", "Solidcraft Package\u2026"], _labels(fexport)
     # Geometry: creation lives in "Add", files in "Import", far field in
     # "NF2FF" - the top level only keeps the edit actions and the two windows.
     geom = _menu("Geometry")

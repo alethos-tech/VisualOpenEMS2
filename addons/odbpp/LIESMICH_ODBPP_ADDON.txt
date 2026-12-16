@@ -1,0 +1,60 @@
+VisualopenEMS ODB++ Interface (optional add-on)
+================================================
+
+Installation
+  Open VisualopenEMS and use Help -> Install ODB++ add-on... and select the ZIP,
+  or extract it into <VisualOpenEMS.exe folder>/plugins/odbpp and restart.
+
+  In a source checkout the tracked folder addons/odbpp is loaded directly; no
+  further installation is needed.
+
+Features
+  - Native ODB++ product-model import (folder, ZIP, tar/tar.gz) without
+    external ODB++ libraries.
+  - Reads matrix/matrix (layer order, polarity, drill spans), step profile,
+    per-layer features (pads, lines, arcs, surfaces, standard and user-defined
+    symbols), drill tools (VIA/PLATED/NON_PLATED, slots), step attributes and
+    optional refnet/cadnet netlists.
+  - Emits native openEMS/CSXCAD primitives: copper sheets, prisms or STL/Polyhedron
+    meshes per layer, substrate dielectric, plated via/barrel cylinders, NPTH
+    vacuum cylinders and plated/NPTH slots.
+  - Port suggestions from ODB++ netlists, .net_name/.comp_name/.pin_name
+    attributes and pad/track geometry, reviewed in the existing port dialog.
+  - Options and source path are stored in the project JSON (OdbppSpec) so
+    re-imports are reproducible and keep manual material/priority overrides.
+  - Import and port suggestions run in background threads with a progress dialog;
+    very complex or fragmented copper layers are automatically emitted as one
+    mesh primitive per layer above auto_mesh_threshold (default 1500 triangles)
+    or auto_mesh_max_primitives (default 128 parts; 0 disables each) to keep the
+    GUI responsive.
+  - Optional rectangular cutout (cutout_bounds_mm in original ODB++ mm, Y-up)
+    and copper-layer selection (selected_copper_layers) let you import only a
+    small section of a large PCB; both are stored in OdbppSpec and reused.
+  - Grouped project tree: copper primitives keep their original layer_name and
+    are grouped by layer (top to bottom), followed by substrate/vias/barrels/
+    slots/NPTH groups. Groups start collapsed with native Qt arrows; geometry
+    group headings have a checkbox to show/hide the layer in the Mesh Viewer and
+    3D Design (display only). Materials and Ports are separate collapsible
+    sections grouped by kind/type.
+  - In 3D Design, copper/mesh triangle edges are hidden by default; the optional
+    Mesh edges checkbox (Scene panel) or context-menu entry shows them again.
+  - Full help: Help -> ODB++ add-on... (in-app topic "ODB++ Import") and
+    docs/ODBPP_ADDON_EN.md / docs/ODBPP_ADDON_DE.md.
+  - MCP: voems_geometry_import format="odbpp" (aliases "odb++", "odb"),
+    auto-detected for folders/ZIPs containing matrix/matrix; pass format="odbpp"
+    explicitly for tar/tar.gz archives.
+
+Limits
+  - Solder mask, silk screen, paste and documentation layers are listed in the
+    inspection stackup but not imported as EM geometry.
+  - Negative layers are built as outline minus the feature image; a board
+    outline (step profile) is needed for them.
+  - Nested STEP-REPEAT panels in stephdr are reported as a warning; only the
+    primary step content is imported.
+  - Exotic stencil-only standard symbols are approximated to their nominal
+    bounding shape.
+
+Removal
+  Close VisualopenEMS and delete the plugins/odbpp folder. Project files remain
+  readable; the stored odbpp section is simply ignored until the add-on is
+  installed again.

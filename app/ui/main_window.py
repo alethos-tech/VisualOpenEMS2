@@ -50,13 +50,23 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStatusBar,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from app.freecad_io.importer import load_geometry_file, overall_bounds
-from app.addons import activate_ai_addon, find_ai_addon, install_ai_addon_zip
+from app.addons import (
+    activate_ai_addon,
+    activate_odbpp_addon,
+    find_ai_addon,
+    find_odbpp_addon,
+    install_ai_addon_zip,
+    install_odbpp_addon_zip,
+)
 from app.log_filter import CATEGORIES as LOG_CATEGORIES, classify_message
 from app.models.project import GeomAssignment, PortDef, Project
 from app.models.port_width import (
@@ -120,6 +130,195 @@ class _LogBridge(QObject):
     """Thread-safe log hop: worker threads emit, UI thread runs the slot."""
 
     line = Signal(str)
+
+
+class _IndentedTreeDelegate(QStyledItemDelegate):
+    """Indent child rows of the flat project list to look like a tree.
+
+    ``Qt.UserRole + 2`` stores the row depth (0 = heading, 1 = child).  The
+    item text itself stays unchanged (existing prefixes like ``Prim:`` remain
+    searchable); only painting shifts the child text/selection to the right.
+    """
+
+    CHILD_INDENT = 16
+
+    def paint(self, painter, option, index) -> None:  # noqa: D102 - delegate
+        depth_raw = index.data(Qt.UserRole + 2)
+        try:
+            depth = int(depth_raw or 0)
+        except (TypeError, ValueError):
+            depth = 0
+        if depth <= 0:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        opt.rect = option.rect.adjusted(depth * self.CHILD_INDENT, 0, 0, 0)
+        super().paint(painter, opt, index)
+
+
+_PRIM_KIND_GROUP_LABELS = {
+    "box": "Boxes",
+    "cylinder": "Cylinders",
+    "cylindrical_shell": "Cylindrical Shells",
+    "sphere": "Spheres",
+    "spherical_shell": "Spherical Shells",
+    "polygon": "Polygons",
+    "stl": "STL / Meshes",
+    "lumped": "Lumped Elements",
+    "wire": "Wires",
+    "curve": "Curves",
+}
+
+_MATERIAL_KIND_GROUP_LABELS = {
+    "pec": "PEC / Conductors",
+    "dielectric": "Dielectrics",
+    "conducting_sheet": "Conducting Sheets",
+    "lumped_rlc": "Lumped RLC",
+    "ignore": "Ignored",
+}
+
+_PORT_TYPE_GROUP_LABELS = {
+    "lumped": "Lumped Ports",
+    "msl": "MSL / Microstrip Ports",
+    "probe": "Probe Ports",
+    "rect_waveguide": "Rectangular Waveguide Ports",
+    "cylindrical": "Cylindrical Waveguide Ports",
+    "cylindrical_waveguide": "Cylindrical Waveguide Ports",
+    "coaxial": "Coaxial Ports",
+}
+
+
+def _group_entries_by_key(
+    entries: list[tuple[str, str, int]],
+) -> list[tuple[str, str, list[int]]]:
+    """Group ``(key, label, index)`` entries preserving first-seen order."""
+    buckets: dict[str, dict] = {}
+    order: list[str] = []
+    for key, label, index in entries:
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {"label": label, "indices": []}
+            buckets[key] = bucket
+            order.append(key)
+        bucket["indices"].append(index)
+    return [(key, buckets[key]["label"], buckets[key]["indices"]) for key in order]
+
+
+def _primitive_layer_name(prim: dict) -> str:
+    """Copper layer name of a PCB primitive, or ``''`` for non-layer objects."""
+    layer = str(prim.get("layer_name") or "").strip()
+    if layer:
+        return layer
+    source = str(prim.get("source_layer") or "").strip()
+    if source.lower().startswith("cu_") and len(source) > 3:
+        return source[3:]
+    return ""
+
+
+def _primitive_mid_z(prim: dict) -> float:
+    try:
+        start = prim.get("start")
+        stop = prim.get("stop")
+        if start is not None and stop is not None and len(start) >= 3 and len(stop) >= 3:
+            return 0.5 * (float(start[2]) + float(stop[2]))
+        if "coord" in prim:
+            return float(prim["coord"])
+    except (TypeError, ValueError):
+        pass
+    return 0.0
+
+
+def _primitive_pcb_group(prim: dict) -> tuple[str, str]:
+    """Return ``(key, label)`` for a non-layer primitive in a PCB project."""
+    source = str(prim.get("source_layer") or "").strip().lower()
+    kind = str(prim.get("kind") or "box").strip().lower()
+    name = str(prim.get("name") or "").strip().lower()
+    material = str(prim.get("material") or "").strip().lower()
+    if (
+        "substrate" in source
+        or "dielectric" in source
+        or source in ("substrate", "solder_mask", "soldermask")
+        or (kind in ("polygon", "box") and "substrate" in name and "dielectric" not in material)
+    ):
+        return "cat:substrate", "Substrate / Dielectric"
+    if source == "via" or source.startswith("via"):
+        return "cat:via", "Vias"
+    if source in ("pad_barrel", "padbarrel", "barrel") or "barrel" in source:
+        return "cat:barrel", "Plated Holes (Barrels)"
+    if source in ("npth",) or source.startswith("npth"):
+        return "cat:npth", "NPTH Holes"
+    if source in ("slot",) or source.startswith("slot"):
+        return "cat:slot", "Slots"
+    label = _PRIM_KIND_GROUP_LABELS.get(
+        kind, kind.replace("_", " ").title() if kind else "Other"
+    )
+    return f"kind:{kind}", label
+
+
+def _group_primitive_indices(primitives: list[dict]) -> list[tuple[str, str, list[int]]]:
+    """Group primitive indices into layer/kind sections for the tree.
+
+    PCB projects (primitives with ``cu_*`` / ``layer_name`` copper layers) are
+    sorted by layer from top to bottom using the primitives' z extent, then
+    substrate, vias, holes, slots and other geometry kinds.  Generic projects
+    are grouped by geometry kind.
+    """
+    is_pcb = any(_primitive_layer_name(p) for p in primitives)
+    buckets: dict[str, dict] = {}
+    order: list[str] = []
+    for idx, prim in enumerate(primitives):
+        layer = _primitive_layer_name(prim)
+        if layer:
+            key = f"layer:{layer}"
+            label = f"Layer: {layer}"
+            sort_class = 0
+            z = _primitive_mid_z(prim)
+        elif is_pcb:
+            key, label = _primitive_pcb_group(prim)
+            sort_class = {
+                "cat:substrate": 1,
+                "cat:via": 2,
+                "cat:barrel": 3,
+                "cat:slot": 4,
+                "cat:npth": 5,
+            }.get(key, 6)
+            z = 0.0
+        else:
+            kind = str(prim.get("kind") or "box").strip().lower()
+            key = f"kind:{kind}"
+            label = _PRIM_KIND_GROUP_LABELS.get(
+                kind, kind.replace("_", " ").title() if kind else "Other"
+            )
+            sort_class = 1
+            z = 0.0
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "key": key,
+                "label": label,
+                "indices": [],
+                "sort_class": sort_class,
+                "z_sum": 0.0,
+                "z_n": 0,
+                "order": len(order),
+            }
+            buckets[key] = bucket
+            order.append(key)
+        bucket["indices"].append(idx)
+        bucket["z_sum"] += z
+        bucket["z_n"] += 1
+
+    def _sort_key(key: str) -> tuple:
+        b = buckets[key]
+        avg_z = b["z_sum"] / b["z_n"] if b["z_n"] else 0.0
+        if b["sort_class"] == 0:
+            return (0, -avg_z, b["order"])
+        return (b["sort_class"], 0.0, b["order"])
+
+    return [
+        (buckets[k]["key"], buckets[k]["label"], buckets[k]["indices"])
+        for k in sorted(order, key=_sort_key)
+    ]
 
 
 class MainWindow(QMainWindow):
@@ -230,6 +429,11 @@ class MainWindow(QMainWindow):
         self._log_bridge = _LogBridge(self)
         self._log_bridge.line.connect(self._log, Qt.ConnectionType.QueuedConnection)
         self._log_queue: Queue[str] = Queue()
+        # Project-tree grouping state (expanded group keys; groups start
+        # collapsed so a freshly loaded project stays compact) and current
+        # group -> primitive-name mapping for visibility toggles.
+        self._tree_expanded_groups: set[str] = set()
+        self._tree_group_names: dict[str, list[str]] = {}
         self._build_ui()
         self._update_run_actions()
         self._apply_window_geometry()
@@ -742,6 +946,7 @@ class MainWindow(QMainWindow):
         self.lbl_project_panel = QLabel("Project / Geometry")
         lv.addWidget(self.lbl_project_panel)
         self.tree = QListWidget()
+        self.tree.setItemDelegate(_IndentedTreeDelegate(self.tree))
         self.tree.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -749,9 +954,13 @@ class MainWindow(QMainWindow):
         # Geometry menu (Add/Edit/Duplicate/Delete/NF2FF) or right-click.
         self.tree.setToolTip(
             "Project structure.\n"
-            "Double-click to edit; Ctrl/Shift-click selects multiple objects; "
-            "right-click for Show/Hide selected, Edit/Duplicate/Remove; "
-            "Delete key removes the selection.\n"
+            "Geometry is grouped by layer (PCB) or geometry kind; double-click "
+            "a group heading to expand/collapse it and use the group checkbox "
+            "to show/hide its objects in the Mesh Viewer and 3D Design "
+            "(display only, simulation unchanged).\n"
+            "Double-click an object to edit; Ctrl/Shift-click selects multiple "
+            "objects; right-click for Show/Hide selected, Edit/Duplicate/"
+            "Remove; Delete key removes the selection.\n"
             "Geom entries are imported CAD - edit geometry in FreeCAD.\n"
             "Hide the panel from the narrow edge at the far left or via "
             "View -> Project / Geometry Panel (Ctrl+B)."
@@ -762,6 +971,7 @@ class MainWindow(QMainWindow):
         # click on the already selected row toggles only the viewer mark
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self.tree.itemClicked.connect(self._on_tree_item_clicked)
+        self.tree.itemChanged.connect(self._on_tree_item_changed)
         # Clicking the empty area below the last entry clears the selection and
         # the Mesh/3D viewer highlights as well (QListWidget otherwise keeps the
         # current row selected).
@@ -1657,36 +1867,69 @@ class MainWindow(QMainWindow):
         add_action(fmenu, "Save", btn=self.btn_save, shortcut="Ctrl+S")
         add_action(fmenu, "Save As\u2026", slot=self._on_save_as, shortcut="Ctrl+Shift+S")
         fmenu.addSeparator()
-        add_action(fmenu, "Import Geometry\u2026", btn=self.btn_import)
+        fimport_menu = fmenu.addMenu("Import")
+        fimport_menu.setStatusTip(
+            "Import CAD/FreeCAD, PCB and EM package geometry"
+        )
         add_action(
-            fmenu,
-            "Import Gerber/Excellon\u2026",
+            fimport_menu,
+            "Geometry\u2026",
+            btn=self.btn_import,
+            tip="Import CAD/FreeCAD geometry (STEP/STL/OBJ/FCStd/manifest)",
+        )
+        add_action(
+            fimport_menu,
+            "Gerber/Excellon\u2026",
             slot=self._on_import_gerber,
             tip="PCB-Gerber + Excellon (Ordner/ZIP) als Kupferpolygone und "
             "Vias importieren",
         )
         add_action(
-            fmenu,
-            "Import KiCad PCB\u2026",
+            fimport_menu,
+            "KiCad PCB\u2026",
             slot=self._on_import_kicad,
             tip="Native .kicad_pcb mit Stackup, Tracks, Pads, Zonen und "
             "exakten Via-Spans importieren",
         )
         add_action(
-            fmenu,
-            "Import CST Studio Package\u2026",
+            fimport_menu,
+            "CST Studio Package\u2026",
             slot=self._on_import_cst,
             tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
             "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
         )
-        add_action(fmenu, "FreeCAD\u2026", btn=self.btn_freecad)
         add_action(
-            fmenu,
-            "Export STEP\u2026",
+            fimport_menu,
+            "Solidcraft Package\u2026",
+            slot=self._on_import_solidcraft,
+            tip="Solidcraft-Handoff-Paket (Manifest + STL/Snapshot/STEP) mit "
+            "EM-Materialien, Ports, Frequenz, R\u00e4ndern und Mesh importieren",
+        )
+        fimport_menu.addSeparator()
+        add_action(
+            fimport_menu,
+            "FreeCAD\u2026",
+            btn=self.btn_freecad,
+            tip="Launch FreeCAD GUI or export FCStd/STEP \u2192 meshes for openEMS",
+        )
+        fexport_menu = fmenu.addMenu("Export")
+        fexport_menu.setStatusTip(
+            "Export geometry for CAD, CST and Solidcraft"
+        )
+        add_action(
+            fexport_menu,
+            "STEP\u2026",
             slot=self._on_export_step,
             tip="Write the current geometry (analytic primitives + meshes) as a "
             "STEP file in mm for CAD / CST Studio Suite. Object names are kept "
             "as STEP product names.",
+        )
+        add_action(
+            fexport_menu,
+            "Solidcraft Package\u2026",
+            slot=self._on_export_solidcraft,
+            tip="Write a parametric Solidcraft package (box/cylinder/sphere "
+            "parameters + solidcraft_build.json) for the reverse direction.",
         )
         fmenu.addSeparator()
         add_action(fmenu, "Open Work Folder", slot=self._open_work_folder)
@@ -1809,6 +2052,13 @@ class MainWindow(QMainWindow):
             slot=self._on_import_cst,
             tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
             "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+        )
+        add_action(
+            import_menu,
+            "Solidcraft Package\u2026",
+            slot=self._on_import_solidcraft,
+            tip="Solidcraft-Handoff-Paket (Manifest + STL/Snapshot/STEP) mit "
+            "EM-Materialien, Ports, Frequenz, R\u00e4ndern und Mesh importieren",
         )
         import_menu.addSeparator()
         add_action(
@@ -2432,6 +2682,10 @@ class MainWindow(QMainWindow):
         hmenu.addSeparator()
         add_action(hmenu, "About\u2026", slot=self._about)
 
+        # Optional ODB++ add-on: attaches its menus when plugins/odbpp is
+        # installed; the base executable only carries this small generic hook.
+        self._install_odbpp_addon_hooks(fimport_menu, import_menu, hmenu)
+
         # grey out menu entries whose button is disabled (e.g. during a run)
         def _sync_enabled() -> None:
             for action, btn in self.menu_btn_pairs:
@@ -2445,6 +2699,61 @@ class MainWindow(QMainWindow):
         mmenu.aboutToShow.connect(self._sync_mesh_menu_actions)
         self.menu_critical.aboutToShow.connect(self._sync_critical_menu)
         self._sync_mesh_menu_actions()
+
+    def _install_odbpp_addon_hooks(self, file_menu, import_menu, help_menu) -> None:
+        """Load the optional ODB++ add-on and attach its menu actions."""
+        self._odbpp_addon_available = False
+        self._odbpp_addon_error = ""
+        self._odbpp_addon_info = None
+        status = find_odbpp_addon()
+        self._odbpp_addon_info = status.info
+        if status.info is not None:
+            active, error = activate_odbpp_addon(status.info)
+            if active:
+                try:
+                    from app.odbpp.plugin import install_menu_actions
+
+                    install_menu_actions(self, file_menu, import_menu, help_menu)
+                    self._odbpp_addon_available = True
+                    return
+                except Exception as exc:  # noqa: BLE001 - optional add-on
+                    self._odbpp_addon_error = (
+                        f"could not load ODB++ add-on: {exc}"
+                    )
+            else:
+                self._odbpp_addon_error = error
+        else:
+            self._odbpp_addon_error = status.error
+        action = help_menu.addAction("Install ODB++ add-on\u2026")
+        action.triggered.connect(self._on_install_odbpp_addon)
+        if self._odbpp_addon_error and (
+            "not installed" not in self._odbpp_addon_error.lower()
+        ):
+            note = help_menu.addAction(
+                f"ODB++ add-on: {self._odbpp_addon_error}"
+            )
+            note.setEnabled(False)
+
+    def _on_install_odbpp_addon(self) -> None:
+        """Install the optional ODB++ add-on ZIP next to the EXE."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "ODB++ Add-on installieren",
+            str(self.settings.work_path()),
+            "ODB++ Add-on (*.zip);;Alle Dateien (*)",
+        )
+        if not path:
+            return
+        ok, message = install_odbpp_addon_zip(path)
+        if ok:
+            QMessageBox.information(
+                self,
+                "ODB++ Add-on",
+                f"ODB++-Add-on installiert:\n{message}\n\nBitte VisualopenEMS "
+                "neu starten, damit Import- und Port-Menüs erscheinen.",
+            )
+        else:
+            QMessageBox.warning(self, "ODB++ Add-on", message)
 
     def _sync_view_menu(self) -> None:
         """Check the View entry of the tab that is currently on top."""
@@ -4401,6 +4710,8 @@ class MainWindow(QMainWindow):
         working selection). Only the mark in the Mesh Viewer is cleared /
         restored, so a second click does not make the row disappear.
         """
+        if str(item.data(Qt.UserRole) or "") == "group":
+            return  # group headings only select / toggle their checkbox
         now = time.monotonic()
         last = getattr(self, "_tree_last_click", 0.0)
         self._tree_last_click = now
@@ -6354,12 +6665,14 @@ class MainWindow(QMainWindow):
         replaces the project, so an old ``csx.xml`` in the preset's work folder
         cannot be shown as if it belonged to the new geometry).
         """
+        if getattr(self, "_mesh_building", False):
+            return  # background build already running for this/previous state
         try:
             current = self._mesh_signature()
         except Exception:  # noqa: BLE001
             current = None
         if self._mesh_deleted:
-            self._log("Mesh Viewer: mesh deleted — click Build Mesh to recreate it")
+            self._log("Mesh Viewer: mesh deleted - click Build Mesh to recreate it")
             return
         if self.mesh_viewer._csx is not None and self._mesh_sig == current:
             return  # up to date
@@ -6376,13 +6689,29 @@ class MainWindow(QMainWindow):
             self._log("Mesh Viewer: geometry changed — rebuilding the mesh…")
         else:
             self._log("Mesh Viewer: no recorded mesh — building the mesh now…")
+        build_func = getattr(self, "_build_and_validate", None)
+        # Tests and callers may replace _build_and_validate with a lightweight
+        # stub; keep those synchronous.  A real easyMesh build can take minutes
+        # on large PCB pours, so run it through the background worker instead
+        # of freezing the GUI thread on Mesh Viewer entry.
+        stubbed = (
+            getattr(build_func, "__func__", None)
+            is not MainWindow._build_and_validate
+        )
         try:
             self._auto_mesh_build = True  # entering the tab: keep the current view
-            self._build_and_validate()
+            if stubbed:
+                self._build_and_validate()
+            else:
+                self._on_build_mesh()
+                if not getattr(self, "_mesh_building", False):
+                    self._auto_mesh_build = False
         except Exception as e:  # noqa: BLE001
+            self._auto_mesh_build = False
             self._log(f"Mesh Viewer: automatic meshing failed: {e}")
         finally:
-            self._auto_mesh_build = False
+            if stubbed:
+                self._auto_mesh_build = False
 
     def _schedule_mesh_viewer_refresh(self, *, prefer_recorded: bool = True) -> None:
         """Refresh an already-open Mesh Viewer after a project replacement.
@@ -7363,6 +7692,173 @@ class MainWindow(QMainWindow):
         for warning in result.warnings:
             self._log(f"WARNING: {warning}")
 
+    def _on_import_solidcraft(self) -> None:
+        """Pick a Solidcraft handoff folder, manifest or ZIP."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Solidcraft-Paket importieren")
+        box.setText("Solidcraft-Handoff-Paket auswählen:")
+        box.setInformativeText(
+            "Erwartet wird ein Ordner, eine solidcraft_openems.json oder ein "
+            "ZIP mit Manifest und STL/Snapshot/STEP."
+        )
+        file_btn = box.addButton(
+            "ZIP / Manifest\u2026", QMessageBox.ButtonRole.AcceptRole
+        )
+        folder_btn = box.addButton("Ordner\u2026", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        path = ""
+        if clicked is file_btn:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Solidcraft-Paket (ZIP oder Manifest)",
+                str(self.settings.work_path()),
+                "Solidcraft-Paket (*.zip *.json);;Alle Dateien (*)",
+            )
+        elif clicked is folder_btn:
+            path = QFileDialog.getExistingDirectory(
+                self,
+                "Solidcraft-Paket-Ordner auswählen",
+                str(self.settings.work_path()),
+            )
+        if path:
+            self._import_solidcraft_path(path)
+
+    def _import_solidcraft_path(self, path: str) -> None:
+        """Inspect, configure and merge a Solidcraft handoff package."""
+        from app.freecad_io.solidcraft_import import (
+            apply_solidcraft_to_project,
+            import_solidcraft_package,
+            inspect_solidcraft_package,
+        )
+        from app.models.project import SolidcraftSpec
+        from app.ui.solidcraft_import_dialog import SolidcraftImportDialog
+
+        work_root = self.settings.work_path() / "imported"
+        try:
+            inspection = inspect_solidcraft_package(
+                path, work_dir=work_root / "solidcraft_packages"
+            )
+        except Exception as exc:  # noqa: BLE001 - GUI must report, not crash
+            QMessageBox.critical(
+                self,
+                "Solidcraft-Import",
+                f"Paket konnte nicht gelesen werden:\n{exc}",
+            )
+            self._log(f"Solidcraft import failed: {exc}")
+            return
+        if not inspection.ok:
+            message = "\n".join(inspection.errors or inspection.warnings)
+            QMessageBox.warning(self, "Solidcraft-Import", message)
+            self._log(f"Solidcraft import failed: {path}")
+            for warning in inspection.errors:
+                self._log(f"ERROR: {warning}")
+            return
+
+        spec = getattr(self.project, "solidcraft", None) or SolidcraftSpec()
+        if not spec.material_map:
+            spec.material_map = dict(
+                getattr(self.settings, "solidcraft_material_map", {}) or {}
+            )
+        dialog = SolidcraftImportDialog(
+            self,
+            self.project,
+            inspection,
+            spec,
+            source=path,
+        )
+        if not dialog.exec():
+            return
+        options = dialog.result_options()
+        if options.import_mode == "replace_all":
+            answer = QMessageBox.question(
+                self,
+                "Solidcraft-Import",
+                "Replace all ersetzt alle vorhandenen Bodies und Ports. "
+                "Fortfahren?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        package_name = Path(inspection.root).name or Path(path).stem
+        mesh_dir = work_root / f"{package_name}_solidcraft_meshes"
+        try:
+            result = import_solidcraft_package(
+                self.project,
+                inspection,
+                options,
+                mesh_dir=mesh_dir,
+                freecad_cmd=str(self.settings.freecad_cmd or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - GUI must report, not crash
+            QMessageBox.critical(
+                self,
+                "Solidcraft-Import",
+                f"Import fehlgeschlagen:\n{exc}",
+            )
+            self._log(f"Solidcraft import failed: {exc}")
+            return
+        if not result.ok:
+            message = "\n".join(result.warnings) or "Unbekannter Fehler"
+            QMessageBox.warning(self, "Solidcraft-Import", message)
+            self._log(f"Solidcraft import failed: {path}")
+            for warning in result.warnings:
+                self._log(f"WARNING: {warning}")
+            return
+
+        summary = apply_solidcraft_to_project(self.project, result)
+        self.primitives = [dict(p) for p in (self.project.primitives or [])]
+        self._sync_assignment_materials_to_primitives()
+        self._reset_status_bar()
+        self._refresh_materials()
+        self._refresh_ports()
+        self._refresh_tree()
+        self._sync_form_from_project()
+        if options.material_map:
+            remembered = dict(
+                getattr(self.settings, "solidcraft_material_map", {}) or {}
+            )
+            remembered.update(options.material_map)
+            self.settings.solidcraft_material_map = remembered
+            try:
+                self.settings.save()
+            except Exception as exc:  # noqa: BLE001 - import already succeeded
+                self._log(f"Solidcraft material mapping not saved: {exc}")
+
+        frequency = inspection.frequency or {}
+        freq_text = "unverändert"
+        try:
+            start_hz = float(frequency.get("start_hz", 0.0))
+            stop_hz = float(frequency.get("stop_hz", 0.0))
+            if start_hz > 0.0 and stop_hz > start_hz:
+                freq_text = f"{start_hz / 1e9:g} – {stop_hz / 1e9:g} GHz"
+        except (TypeError, ValueError):
+            pass
+        lines = [
+            f"Solidcraft-Paket: {Path(path).name}",
+            f"Geometrie: {len(result.object_names)} Bodies "
+            f"(neu {summary.get('added', 0)}, ersetzt {summary.get('replaced', 0)})",
+            f"Materialien: {len(result.materials)} "
+            f"(neu {summary.get('materials_added', 0)})",
+            f"Ports: {len(result.ports)} "
+            f"(neu {summary.get('ports_added', 0)}, ersetzt {summary.get('ports_replaced', 0)})",
+            f"Frequenz: {freq_text}",
+            f"Geometriemodus: {inspection.geometry.get('mode', '?')}",
+        ]
+        if result.warnings:
+            lines.append("")
+            lines.extend(f"WARNUNG: {warning}" for warning in result.warnings)
+        self.geom_info.setPlainText("\n".join(lines))
+        self._log(
+            f"Solidcraft importiert: {path} ({len(result.object_names)} Bodies, "
+            f"{len(result.ports)} Ports, {summary.get('added', 0)} Primitive)"
+        )
+        for warning in result.warnings:
+            self._log(f"WARNING: {warning}")
+
     def _on_suggest_kicad_ports(self) -> None:
         source = str(getattr(getattr(self.project, "kicad", None), "source", "") or "")
         if not source or not Path(source).exists():
@@ -7697,6 +8193,55 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(
             self, "Export STEP", f"Export failed:\n\n{log[-1500:] or 'unknown error'}"
         )
+
+    def _on_export_solidcraft(self) -> None:
+        """Write a parametric Solidcraft package (primitives only)."""
+        from app.freecad_io.solidcraft_export import export_primitive_package
+
+        work = self.settings.work_path()
+        self._prepare_run_state(work)
+        if not (self.primitives or self.project.primitives):
+            QMessageBox.information(
+                self,
+                "Export Solidcraft",
+                "No geometry to export. Add box/cylinder/sphere primitives first.",
+            )
+            return
+        default = work / f"{self.project.name or 'project'}_solidcraft"
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Solidcraft-Paket exportieren",
+            str(default.parent),
+        )
+        if not folder:
+            return
+        out = Path(folder) / default.name
+        self._log(f"Exporting Solidcraft primitive package: {out}")
+        try:
+            manifest, script, warnings, exported = export_primitive_package(
+                self.project,
+                out,
+                primitives=self.primitives or self.project.primitives,
+            )
+        except Exception as exc:  # noqa: BLE001 - export must not kill the app
+            QMessageBox.warning(
+                self, "Export Solidcraft", f"Export failed:\n\n{exc}"
+            )
+            self._log(f"Solidcraft export failed: {exc}")
+            return
+        for warning in warnings:
+            self._log(f"Solidcraft export: {warning}")
+        self._log(
+            f"Solidcraft package written: {manifest} + {script} "
+            f"({len(exported)} primitives)"
+        )
+        message = (
+            f"Paket geschrieben:\n{manifest}\n{script}\n\n"
+            f"{len(exported)} Box/Zylinder/Kugel-Primitive."
+        )
+        if warnings:
+            message += "\n\nWarnungen:\n" + "\n".join(warnings[:10])
+        QMessageBox.information(self, "Export Solidcraft", message)
 
     def _import_geometry_path(self, path: str) -> None:
         import json as _json
@@ -8044,7 +8589,8 @@ class MainWindow(QMainWindow):
         self._refresh_ports()
         self.geom_info.setPlainText(
             "Patch antenna PRESET loaded (not required for other antennas/PCBs).\n"
-            "Use Import Geometry / Add Primitive / Add Port for custom structures.\n"
+            "Use File -> Import -> Geometry / Add Primitive / Add Port for "
+            "custom structures.\n"
             "Simulation Parameters window holds patch overrides when this preset is active."
         )
         self._update_window_title()
@@ -9692,26 +10238,114 @@ class MainWindow(QMainWindow):
         self._refresh_tree()
         self._update_viewer_nf2ff()
 
-    def _tree_item(self, text: str, kind: str, index: int) -> QListWidgetItem:
+    def _tree_item(
+        self, text: str, kind: str, index: int, *, depth: int = 0
+    ) -> QListWidgetItem:
         it = QListWidgetItem(text)
         it.setData(Qt.UserRole, kind)
         it.setData(Qt.UserRole + 1, index)
+        it.setData(Qt.UserRole + 2, int(depth))
         it.setToolTip(
             "Double-click to edit"
             if kind not in ("geom", "vars")
             else (
                 "Double-click to edit named geometry variables"
                 if kind == "vars"
-                else "Imported geometry (read-only) — edit in FreeCAD"
+                else "Imported geometry (read-only) - edit in FreeCAD"
             )
         )
         return it
+
+    def _group_visibility_state(self, names: list[str]):
+        """Aggregate Mesh-Viewer visibility of a primitive group."""
+        if not names:
+            return Qt.CheckState.Checked
+        visible = [
+            bool(self._object_display(name).get("visible", True))
+            for name in names
+        ]
+        if all(visible):
+            return Qt.CheckState.Checked
+        if not any(visible):
+            return Qt.CheckState.Unchecked
+        return Qt.CheckState.PartiallyChecked
+
+    def _group_display_label(self, item) -> str:
+        key = str(item.data(Qt.UserRole + 3) or "")
+        label = str(item.data(Qt.UserRole + 4) or "")
+        if not label and key:
+            label = key.split(":", 1)[-1]
+        return label or key or "group"
+
+    def _group_arrow_icon(self, collapsed: bool):
+        """Native Qt expand/collapse arrow (avoids missing Unicode glyphs)."""
+        style = self.style()
+        pixmap = (
+            QStyle.StandardPixmap.SP_ArrowRight
+            if collapsed
+            else QStyle.StandardPixmap.SP_ArrowDown
+        )
+        return style.standardIcon(pixmap)
+
+    def _on_tree_item_changed(self, item: QListWidgetItem) -> None:
+        """Toggle visibility of all objects when a group checkbox changes."""
+        if getattr(self, "_tree_rebuilding", False):
+            return
+        if str(item.data(Qt.UserRole) or "") != "group":
+            return
+        if str(item.data(Qt.UserRole + 5) or "") != "visibility":
+            return
+        key = str(item.data(Qt.UserRole + 3) or "")
+        names = list(getattr(self, "_tree_group_names", {}).get(key, []))
+        if not names:
+            return
+        visible = item.checkState() != Qt.CheckState.Unchecked
+        label = self._group_display_label(item)
+        self._set_objects_visible(
+            names,
+            visible,
+            describe=f"group '{label}' ({len(names)} object(s))",
+        )
+
+    def _update_tree_visibility_marks(self) -> None:
+        """Refresh group checkboxes and hidden-child styling after a toggle."""
+        if getattr(self, "_tree_rebuilding", False):
+            return
+        self._tree_rebuilding = True
+        try:
+            for row in range(self.tree.count()):
+                item = self.tree.item(row)
+                kind = str(item.data(Qt.UserRole) or "")
+                if kind == "group":
+                    if str(item.data(Qt.UserRole + 5) or "") != "visibility":
+                        continue
+                    key = str(item.data(Qt.UserRole + 3) or "")
+                    names = getattr(self, "_tree_group_names", {}).get(key, [])
+                    item.setCheckState(self._group_visibility_state(names))
+                elif kind == "prim":
+                    try:
+                        idx = int(item.data(Qt.UserRole + 1))
+                    except (TypeError, ValueError):
+                        continue
+                    if not (0 <= idx < len(self.primitives)):
+                        continue
+                    name = str(self.primitives[idx].get("name") or "")
+                    hidden = not bool(
+                        self._object_display(name).get("visible", True)
+                    )
+                    item.setData(
+                        Qt.ItemDataRole.ForegroundRole,
+                        QColor("#888888") if hidden else None,
+                    )
+        finally:
+            self._tree_rebuilding = False
 
     def _refresh_tree(self) -> None:
         # a rebuild re-selects the previous row: that must not move the slice
         # plane (only a real click in the list focuses the object)
         self._tree_rebuilding = True
         prev: tuple[str, int] = ("", -1)
+        prev_group_key = ""
         cur = self.tree.currentItem()
         if cur is not None:
             k_raw = cur.data(Qt.UserRole)
@@ -9720,14 +10354,86 @@ class MainWindow(QMainWindow):
                 "" if k_raw is None else str(k_raw),
                 -1 if i_raw is None else int(i_raw),
             )
+            prev_group_key = str(cur.data(Qt.UserRole + 3) or "")
         self.tree.clear()
+        self._tree_group_names = {}
         restore_row = -1
 
-        def _add(text: str, kind: str, index: int) -> None:
+        group_ordinal = 0
+
+        def _add(
+            text: str,
+            kind: str,
+            index: int,
+            *,
+            depth: int = 0,
+            hidden: bool = False,
+        ) -> None:
             nonlocal restore_row
-            self.tree.addItem(self._tree_item(text, kind, index))
+            item = self._tree_item(text, kind, index, depth=depth)
+            self.tree.addItem(item)
+            item.setHidden(bool(hidden))
             if kind == prev[0] and index == prev[1]:
                 restore_row = self.tree.count() - 1
+
+        def _add_group_header(
+            key: str,
+            label: str,
+            count: int,
+            *,
+            depth: int = 0,
+            visibility_names: list[str] | None = None,
+            hidden: bool = False,
+        ) -> bool:
+            """Append one bold group heading; return True when collapsed."""
+            nonlocal restore_row, group_ordinal
+            expanded = getattr(self, "_tree_expanded_groups", set())
+            collapsed = key not in expanded
+            header = QListWidgetItem(f"{label} ({count})")
+            header.setIcon(self._group_arrow_icon(collapsed))
+            header.setData(Qt.UserRole, "group")
+            header.setData(Qt.UserRole + 1, int(group_ordinal))
+            group_ordinal += 1
+            header.setData(Qt.UserRole + 2, int(depth))
+            header.setData(Qt.UserRole + 3, key)
+            header.setData(Qt.UserRole + 4, label)
+            is_visibility = visibility_names is not None
+            header.setData(
+                Qt.UserRole + 5, "visibility" if is_visibility else "section"
+            )
+            flags = (
+                header.flags()
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            if is_visibility:
+                flags |= Qt.ItemFlag.ItemIsUserCheckable
+                header.setFlags(flags)
+                header.setCheckState(
+                    self._group_visibility_state(list(visibility_names or []))
+                )
+                header.setToolTip(
+                    f"{label} ({len(visibility_names or [])} object(s))\n"
+                    "Checkbox: show/hide these objects in the Mesh Viewer and "
+                    "3D Design (display only - simulation is unchanged).\n"
+                    "Double-click: collapse/expand this group."
+                )
+            else:
+                header.setFlags(flags)
+                header.setToolTip(
+                    f"{label} ({count} entries)\n"
+                    "Double-click: collapse/expand this group."
+                )
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            self.tree.addItem(header)
+            header.setHidden(bool(hidden))
+            if prev[0] == "group" and prev_group_key == key:
+                restore_row = self.tree.count() - 1
+            return collapsed
+        # File-level entries are flat; primitives, materials and ports are
+        # grouped into collapsible sections below.
 
         if self.project.variables:
             parts = []
@@ -9751,7 +10457,7 @@ class MainWindow(QMainWindow):
             _add(text, "sweep", 0)
         for i, gf in enumerate(self.project.geometry_files):
             _add(f"Geom: {Path(gf.path).name} [{gf.format}]", "geom", i)
-        for i, pr in enumerate(self.primitives):
+        def _primitive_text(index: int, pr: dict) -> str:
             kind = pr.get("kind", "box")
             if kind == "lumped":
                 try:
@@ -9762,30 +10468,120 @@ class MainWindow(QMainWindow):
                     )
                 except (TypeError, ValueError):
                     detail = "R/L/C"
-                _add(f"Prim: {pr.get('name')} (lumped {detail})", "prim", i)
-                continue
-            _add(
-                f"Prim: {pr.get('name')} ({kind}/{pr.get('material', '?')})",
-                "prim",
-                i,
+                return f"Prim: {pr.get('name')} (lumped {detail})"
+            return (
+                f"Prim: {pr.get('name')} ({kind}/{pr.get('material', '?')})"
             )
+
+        groups = _group_primitive_indices(list(self.primitives))
+        for group_key, group_label, indices in groups:
+            names = [
+                str(self.primitives[i].get("name") or "")
+                for i in indices
+                if str(self.primitives[i].get("name") or "")
+            ]
+            self._tree_group_names[group_key] = names
+            collapsed = _add_group_header(
+                group_key,
+                group_label,
+                len(indices),
+                depth=0,
+                visibility_names=names,
+            )
+            for i in indices:
+                pr = self.primitives[i]
+                item = self._tree_item(
+                    _primitive_text(i, pr), "prim", i, depth=1
+                )
+                name = str(pr.get("name") or "")
+                if name and not self._object_display(name).get("visible", True):
+                    item.setData(
+                        Qt.ItemDataRole.ForegroundRole, QColor("#888888")
+                    )
+                self.tree.addItem(item)
+                item.setHidden(bool(collapsed))
+                if prev[0] == "prim" and prev[1] == i:
+                    restore_row = self.tree.count() - 1
         for i, a in enumerate(self.project.assignments):
             _add(
                 f"Assign: {a.object_name} -> {a.role}/{a.material}",
                 "assign",
                 i,
             )
-        for i, m in enumerate(self.project.materials):
-            _add(f"Mat: {m.name} ({m.kind})", "mat", i)
-        for i, p in enumerate(self.project.ports):
-            off = "" if bool(getattr(p, "active", True)) else " [off]"
-            rev = " [rev]" if bool(getattr(p, "reverse", False)) else ""
-            _add(
-                f"Port: {p.name} {p.type}{self._port_width_text(p, short=True)} "
-                f"{p.start}→{p.stop}{rev}{off}",
-                "port",
-                i,
+
+        materials = list(self.project.materials or [])
+        if materials:
+            collapsed_materials = _add_group_header(
+                "section:materials", "Materials", len(materials), depth=0
             )
+            material_entries: list[tuple[str, str, int]] = []
+            for i, m in enumerate(materials):
+                mkind = str(getattr(m, "kind", "other") or "other").lower()
+                ml = _MATERIAL_KIND_GROUP_LABELS.get(
+                    mkind, mkind.replace("_", " ").title() or "Other"
+                )
+                material_entries.append((f"materials:{mkind}", ml, i))
+            for sub_key, sub_label, sub_indices in _group_entries_by_key(
+                material_entries
+            ):
+                collapsed_sub = _add_group_header(
+                    sub_key,
+                    sub_label,
+                    len(sub_indices),
+                    depth=1,
+                    hidden=collapsed_materials,
+                )
+                for i in sub_indices:
+                    m = materials[i]
+                    _add(
+                        f"Mat: {m.name} ({m.kind})",
+                        "mat",
+                        i,
+                        depth=2,
+                        hidden=collapsed_materials or collapsed_sub,
+                    )
+
+        ports = list(self.project.ports or [])
+        if ports:
+            collapsed_ports = _add_group_header(
+                "section:ports", "Ports", len(ports), depth=0
+            )
+            port_entries: list[tuple[str, str, int]] = []
+            for i, p in enumerate(ports):
+                ptype = str(getattr(p, "type", "lumped") or "lumped").lower()
+                pl = _PORT_TYPE_GROUP_LABELS.get(
+                    ptype, f"{ptype.replace('_', ' ').title()} Ports"
+                )
+                port_entries.append((f"ports:{ptype}", pl, i))
+            for sub_key, sub_label, sub_indices in _group_entries_by_key(
+                port_entries
+            ):
+                collapsed_sub = _add_group_header(
+                    sub_key,
+                    sub_label,
+                    len(sub_indices),
+                    depth=1,
+                    hidden=collapsed_ports,
+                )
+                for i in sub_indices:
+                    p = ports[i]
+                    off = (
+                        "" if bool(getattr(p, "active", True)) else " [off]"
+                    )
+                    rev = (
+                        " [rev]"
+                        if bool(getattr(p, "reverse", False))
+                        else ""
+                    )
+                    _add(
+                        f"Port: {p.name} {p.type}"
+                        f"{self._port_width_text(p, short=True)} "
+                        f"{p.start}→{p.stop}{rev}{off}",
+                        "port",
+                        i,
+                        depth=2,
+                        hidden=collapsed_ports or collapsed_sub,
+                    )
         for i, d in enumerate(self.project.dumps):
             _add(f"Dump: {d.name} ({d.quantity})", "dump", i)
         n = self.project.nf2ff
@@ -9837,6 +10633,12 @@ class MainWindow(QMainWindow):
         kind, idx = self._current_tree_entry()
         if not kind:
             self._log("Select a tree entry to remove (Delete key or Geometry menu)")
+            return
+        if kind == "group":
+            self._log(
+                "Group headings cannot be removed - remove or edit the "
+                "entries inside (or collapse the group)."
+            )
             return
         if kind == "vars":
             self._log("Variables are edited as a table (Geometry -> Variables…)")
@@ -9969,23 +10771,40 @@ class MainWindow(QMainWindow):
         idx_raw = item.data(Qt.UserRole + 1)
         kind = "" if kind_raw is None else str(kind_raw)
         idx = 0 if idx_raw is None else int(idx_raw)
+        if kind == "group":
+            key = str(item.data(Qt.UserRole + 3) or "")
+            if key:
+                expanded = getattr(self, "_tree_expanded_groups", set())
+                if key in expanded:
+                    expanded.discard(key)
+                else:
+                    expanded.add(key)
+                self._refresh_tree()
+            return
         self._edit_tree_entry(kind, idx)
 
     def _selected_object_names(self) -> list[str]:
-        """Scene-object names for all selected Prim entries (unique)."""
+        """Scene-object names for all selected Prim/group entries (unique)."""
         names: list[str] = []
         for item in self.tree.selectedItems():
             k_raw = item.data(Qt.UserRole)
             i_raw = item.data(Qt.UserRole + 1)
             kind = "" if k_raw is None else str(k_raw)
             idx = -1 if i_raw is None else int(i_raw)
-            if kind == "prim" and 0 <= idx < len(self.primitives):
+            if kind == "group":
+                key = str(item.data(Qt.UserRole + 3) or "")
+                for name in getattr(self, "_tree_group_names", {}).get(key, []):
+                    if name and name not in names:
+                        names.append(name)
+            elif kind == "prim" and 0 <= idx < len(self.primitives):
                 name = str(self.primitives[idx].get("name") or "")
                 if name and name not in names:
                     names.append(name)
         return names
 
-    def _set_objects_visible(self, names: list[str], visible: bool) -> None:
+    def _set_objects_visible(
+        self, names: list[str], visible: bool, *, describe: str = ""
+    ) -> None:
         if not names:
             return
         if not isinstance(getattr(self.project, "object_display", None), dict):
@@ -9994,6 +10813,7 @@ class MainWindow(QMainWindow):
             d = self._object_display(name)
             d["visible"] = bool(visible)
             self.project.object_display[name] = normalize_display(d)
+        self._update_tree_visibility_marks()
         viewer = getattr(self, "mesh_viewer", None)
         if viewer is not None:
             try:
@@ -10003,7 +10823,7 @@ class MainWindow(QMainWindow):
         self._refresh_design_viewer(fit=False)
         self._log(
             f"{'Shown' if visible else 'Hidden'} {len(names)} object(s): "
-            + ", ".join(names)
+            + (describe or ", ".join(names))
         )
 
     def _on_tree_context_menu(self, pos) -> None:
@@ -10030,9 +10850,22 @@ class MainWindow(QMainWindow):
         act_show.setEnabled(bool(selected_names))
         act_hide = menu.addAction("Hide selected objects")
         act_hide.setEnabled(bool(selected_names))
+        act_toggle_group = None
+        if kind == "group":
+            menu.addSeparator()
+            group_key = str(item.data(Qt.UserRole + 3) or "")
+            group_label = self._group_display_label(item)
+            collapsed = group_key not in getattr(
+                self, "_tree_expanded_groups", set()
+            )
+            act_toggle_group = menu.addAction(
+                f"Expand '{group_label}'"
+                if collapsed
+                else f"Collapse '{group_label}'"
+            )
         menu.addSeparator()
         act_edit = menu.addAction("Edit…")
-        act_edit.setEnabled(kind != "geom")
+        act_edit.setEnabled(kind not in ("geom", "group"))
         act_dup = menu.addAction("Duplicate")
         act_dup.setEnabled(kind in DUP_TREE_KINDS)
         act_del = menu.addAction("Remove")
@@ -10046,6 +10879,15 @@ class MainWindow(QMainWindow):
             self._set_objects_visible(selected_names, True)
         elif chosen is act_hide:
             self._set_objects_visible(selected_names, False)
+        elif act_toggle_group is not None and chosen is act_toggle_group:
+            group_key = str(item.data(Qt.UserRole + 3) or "")
+            if group_key:
+                expanded = getattr(self, "_tree_expanded_groups", set())
+                if group_key in expanded:
+                    expanded.discard(group_key)
+                else:
+                    expanded.add(group_key)
+                self._refresh_tree()
         elif chosen is act_edit:
             self._edit_tree_entry(kind, idx)
         elif chosen is act_dup:
@@ -10054,6 +10896,12 @@ class MainWindow(QMainWindow):
             self._on_delete_selected_tree()
 
     def _edit_tree_entry(self, kind: str, idx: int) -> None:
+        if kind == "group":
+            self._log(
+                "Group heading: double-click to collapse/expand; geometry "
+                "groups can be shown/hidden with their checkbox."
+            )
+            return
         if kind == "vars":
             self._on_edit_variables()
             return
@@ -10448,6 +11296,7 @@ class MainWindow(QMainWindow):
                 self._refresh_ai_context()
         finally:
             self._mesh_building = False
+            self._auto_mesh_build = False
             self.btn_build_mesh.setEnabled(True)
             self._mesh_thread = None
         if stale:
@@ -10465,11 +11314,12 @@ class MainWindow(QMainWindow):
             self._sync_form_from_project()
 
     def _build_and_validate(self) -> str:
-        """Synchronous mesh build (Mesh-Viewer auto-build + tests).
+        """Synchronous mesh build (tests and explicit synchronous callers).
 
         The Build action (:meth:`_on_build_mesh`) runs the same core on a worker
-        thread; this blocking path stays for ``_ensure_mesh_viewer_content`` and
-        for tests that stub it.
+        thread; automatic Mesh-Viewer entry uses the same background worker
+        path for real builds.  This blocking method stays for tests that stub
+        it and for direct synchronous callers.
         """
         from app.meshing.build_task import build_mesh_and_validate
 
@@ -10527,6 +11377,15 @@ class MainWindow(QMainWindow):
             self._mesh_sig = self._mesh_signature()
             self._viewer_geometry_sig = self._mesh_sig
             self._sync_scene_info()
+            if auto:
+                # The auto build runs in the background; if an object was
+                # selected while it was running (e.g. critical-cell source
+                # navigation), keep the slice focused on that highlight.
+                hl = self.mesh_viewer.highlight()
+                if hl and (
+                    hl.get("boxes") or hl.get("names") or hl.get("label")
+                ):
+                    self.mesh_viewer.focus_highlight()
             # the 3D Design mesh-plane overlay follows the newly built grid
             self._refresh_design_viewer(fit=False)
             if not auto:

@@ -1,0 +1,19 @@
+{
+  "entry": "set-port",
+  "design": "port-design.sc",
+  "params": {
+    "name": "p1",
+    "type": "lumped",
+    "faces": ["Plate|F1:+z", "Plate|F1:-z"],
+    "resistance": 50,
+    "excite": true
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "face_count": 2,
+        "metadata_key": "com.visualopenems.ports"
+      }
+    }
+  }
+}
