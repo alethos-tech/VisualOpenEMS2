@@ -64,6 +64,7 @@ class PhantomSheet:
     phantom: int
     action: str = ""  # "nudged", "removed" or "" (left)
     new_value: float | None = None
+    reason: str = ""  # why a line was left in place
 
     def describe(self, unit: str = "mm") -> str:
         ax = _AXES[self.axis]
@@ -79,6 +80,8 @@ class PhantomSheet:
                 " - grid line REMOVED (nudging did not cure it); a metal/air "
                 "step on this plane now sits up to half a cell away"
             )
+        if self.reason:
+            return head + f" - line left as it is ({self.reason})"
         return head + " - line left as it is"
 
 
@@ -211,8 +214,14 @@ def cure_sheets(
     planes: Sequence[FacePlane],
     is_wall: Callable[[Sequence[float]], bool],
     max_samples: int = MAX_SAMPLES,
+    max_cell: float | None = None,
 ) -> dict[str, list[float]]:
-    """Move each sheet's line off the face (or remove it); return the new lines."""
+    """Move each sheet's line off the face (or remove it); return the new lines.
+
+    ``max_cell`` caps removal: a line whose removal would merge its two cells
+    into one larger than ``max_cell`` is left in place (the mesh validator
+    would otherwise abort the run on a cell above the resolution limit).
+    """
     out = {ax: [float(v) for v in lines.get(ax) or []] for ax in _AXES}
     for sheet in sheets:
         ax = _AXES[sheet.axis]
@@ -238,9 +247,17 @@ def cure_sheets(
                 cured = cand
                 break
         lst = [float(v) for v in arr]
+        merged = float(arr[k + 1] - arr[k - 1])
         if cured is not None:
             lst[k] = cured
             sheet.action, sheet.new_value = "nudged", cured
+        elif max_cell is not None and merged > max_cell * (1.0 + 1e-6):
+            sheet.action = ""
+            sheet.reason = (
+                f"removing it would leave a {merged:.4g} cell, above the "
+                f"{max_cell:.4g} maximum"
+            )
+            continue
         else:
             del lst[k]
             sheet.action = "removed"
@@ -279,7 +296,10 @@ def _solids(csx, is_wall_prop: Callable[[object], bool]):
 
 
 def fix_face_plane_sheets(
-    csx, log: Callable[[str], None] = print, unit: str = "mm"
+    csx,
+    log: Callable[[str], None] = print,
+    unit: str = "mm",
+    max_cell: float | None = None,
 ) -> SheetReport:
     """Find phantom sheets on the built grid of ``csx`` and cure them in place."""
     from app.simulation.wg_modes import WALL_KAPPA, csx_lookup
@@ -312,7 +332,7 @@ def fix_face_plane_sheets(
     report.sheets = find_phantom_sheets(lines, report.planes, is_wall)
     if not report.sheets:
         return report
-    new = cure_sheets(lines, report.sheets, report.planes, is_wall)
+    new = cure_sheets(lines, report.sheets, report.planes, is_wall, max_cell=max_cell)
     for i, ax in enumerate(_AXES):
         if new[ax] != lines[ax]:
             grid.SetLines(i, new[ax])

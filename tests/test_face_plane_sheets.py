@@ -86,6 +86,23 @@ def test_the_line_is_removed_when_no_nudge_cures_it():
     assert new["z"] == [-1.5, -1.0, -0.5, -0.1, 0.1, 0.5, 1.0, 1.2]
 
 
+def test_the_line_is_left_when_removal_would_exceed_the_max_cell():
+    # removing z = 0 would merge -0.1..0.1 into a 0.2 cell, above 0.15
+    sheets = find_phantom_sheets(LINES, _planes(), _stubborn)
+    new = cure_sheets(LINES, sheets, _planes(), _stubborn, max_cell=0.15)
+    assert sheets[0].action == ""
+    assert "above" in sheets[0].reason
+    assert new["z"] == LINES["z"]
+    assert "left as it is" in sheets[0].describe()
+
+
+def test_the_line_is_removed_when_the_merged_cell_stays_within_the_max():
+    sheets = find_phantom_sheets(LINES, _planes(), _stubborn)
+    new = cure_sheets(LINES, sheets, _planes(), _stubborn, max_cell=0.25)
+    assert sheets[0].action == "removed"
+    assert 0.0 not in new["z"]
+
+
 def test_a_domain_face_is_never_moved():
     lines = dict(LINES, z=[-1.5, -1.0, -0.5, -0.1, 0.0])
     assert find_phantom_sheets(lines, _planes(), _broken) == []
