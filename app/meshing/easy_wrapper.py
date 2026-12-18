@@ -453,8 +453,14 @@ def generate_mesh(
     try:
         from app.meshing.face_plane_sheets import fix_face_plane_sheets
 
+        try:
+            _sheet_max_cell = float(setup.get("max_cellsize") or 0.0) or None
+        except (TypeError, ValueError):
+            _sheet_max_cell = None
         _sheets = fix_face_plane_sheets(
-            CSX, unit=str(getattr(mesh, "drawing_unit", "mm") or "mm")
+            CSX,
+            unit=str(getattr(mesh, "drawing_unit", "mm") or "mm"),
+            max_cell=_sheet_max_cell,
         )
         setup["face_plane_sheets"] = [
             {
@@ -463,7 +469,8 @@ def generate_mesh(
                 "solids": list(s.names),
                 "phantom_points": s.phantom,
                 "sampled_points": s.sampled,
-                "action": s.action,
+                "action": s.action or "left",
+                "reason": s.reason,
                 "new_value": s.new_value,
             }
             for s in _sheets.sheets

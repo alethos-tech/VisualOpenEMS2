@@ -180,6 +180,19 @@ def default_work_dir() -> Path:
     return app_root() / "work"
 
 
+def default_scratch_dir() -> Path:
+    """Default folder for throwaway GUI output (mesh preview PNG, AppCSXCAD hand-off XML).
+
+    Kept out of the work directory so generated files don't clutter the user's projects.
+    On Windows ``%LOCALAPPDATA%\\VisualOpenEMS\\scratch``, elsewhere
+    ``~/.cache/visualopenems/scratch``.
+    """
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    if local:
+        return Path(local) / "VisualOpenEMS" / "scratch"
+    return Path.home() / ".cache" / "visualopenems" / "scratch"
+
+
 def settings_path() -> Path:
     """Location of app_settings.json (next to the EXE when frozen).
 
