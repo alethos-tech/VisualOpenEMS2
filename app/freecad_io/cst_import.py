@@ -1,8 +1,6 @@
-"""Import a CST Studio Suite export package (Variant A).
+"""Import a CST Studio Suite export package (Variant A) or native ``.cst`` project.
 
-CST's ``.cst`` file is a proprietary container, so this module never tries to
-parse it.  Instead it reads a small, documented interchange package exported
-from CST:
+The import works on a small, documented interchange package exported from CST:
 
 ``manifest.json``
     Units, frequency range, boundaries, materials, solids and ports.
@@ -14,6 +12,10 @@ The package may be a folder or a ZIP file.  Both are resolved to
 :class:`CstInspection`, then :func:`import_cst_package` turns the STLs into
 openEMS/CSXCAD triangle-mesh primitives and fills the project's materials,
 ports, frequency range and boundary spec.
+
+A native ``.cst`` project (Variant B) is first converted into such a package by
+:mod:`app.freecad_io.cst_native`, which also records what it read from the file
+and what it had to assume (:attr:`CstInspection.native_facts`).
 
 Only the CST features that map cleanly to this application's project model are
 imported.  Floquet/unit-cell ports, dispersive/anisotropic materials, CST's own
@@ -201,6 +203,13 @@ class CstInspection:
     pml_size: int = 0
     warnings: list[str] = field(default_factory=list)
     ok: bool = False
+    #: Provenance of every value read from a native ``.cst`` project
+    #: (:class:`app.freecad_io.cst_native.CstFact`); empty for a package.
+    native_facts: list[Any] = field(default_factory=list)
+
+    @property
+    def is_native(self) -> bool:
+        return Path(self.source_path).suffix.lower() == ".cst"
 
     @property
     def object_count(self) -> int:
@@ -523,7 +532,10 @@ def _find_manifest(root: Path) -> Path | None:
 
 
 def _resolve_package(
-    path: str | Path, work_dir: str | Path | None, warnings: list[str]
+    path: str | Path,
+    work_dir: str | Path | None,
+    warnings: list[str],
+    freecad_cmd: str | Path | None = None,
 ) -> tuple[Path, Path | None, str]:
     source = Path(path)
     source_text = str(source)
@@ -539,12 +551,16 @@ def _resolve_package(
     if suffix == ".json":
         return source.parent, source, source_text
     if suffix == ".cst":
-        warnings.append(
-            "A native .cst project is not a supported interchange format. "
-            "Export a CST package (manifest.json + one STL per solid) and "
-            "import the folder or ZIP instead."
-        )
-        return source, None, source_text
+        from app.freecad_io.cst_native import CstNativeError, convert_cst_project
+
+        base = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="cst_import_"))
+        target = base / f"{source.stem}_native_cst"
+        try:
+            manifest = convert_cst_project(source, target, freecad_cmd, warnings)
+        except (CstNativeError, OSError, ValueError) as exc:
+            warnings.append(f"Could not read the native CST project: {exc}")
+            return source, None, source_text
+        return target, manifest, source_text
     warnings.append(
         f"Unsupported CST package source {source.name!r}. Select the package "
         "folder, its manifest.json, or a ZIP file."
@@ -553,11 +569,20 @@ def _resolve_package(
 
 
 def inspect_cst_package(
-    path: str | Path, work_dir: str | Path | None = None
+    path: str | Path,
+    work_dir: str | Path | None = None,
+    freecad_cmd: str | Path | None = None,
 ) -> CstInspection:
-    """Read and normalize a CST export package without loading STL triangles."""
+    """Read and normalize a CST export package without loading STL triangles.
+
+    ``path`` may also be a native ``.cst`` project; it is converted into a
+    package under ``work_dir`` first, tessellating its STEP geometry with
+    ``freecad_cmd``.
+    """
     warnings: list[str] = []
-    root, manifest_path, source_text = _resolve_package(path, work_dir, warnings)
+    root, manifest_path, source_text = _resolve_package(
+        path, work_dir, warnings, freecad_cmd
+    )
     if manifest_path is not None and manifest_path.parent != root:
         # Accept a package folder wrapped inside the selected/ZIP root.
         root = manifest_path.parent
@@ -567,6 +592,10 @@ def inspect_cst_package(
         manifest_path=str(manifest_path or ""),
         warnings=warnings,
     )
+    if manifest_path is not None:
+        from app.freecad_io.cst_native import load_native_report
+
+        inspection.native_facts = load_native_report(manifest_path.parent)
     if manifest_path is None or not manifest_path.is_file():
         if not warnings:
             warnings.append(
@@ -836,7 +865,7 @@ def inspect_cst_package(
             "CST calculation-domain box is malformed; the project air margin "
             "will be kept (auto)."
         )
-    else:
+    elif data.get("source") != "native .cst":
         warnings.append(
             "No CST calculation-domain box in the manifest; the project air "
             "margin (auto) is kept. Re-export with the updated CST macro to "
@@ -998,6 +1027,10 @@ def _port_type(value: Any) -> tuple[str, str]:
         "rectangular waveguide port",
     }:
         return "rect_waveguide", ""
+    if text in {"mode solver waveguide", "mode_solver", "cst waveguide"}:
+        # Native .cst ports: the 2-D mode-solver port finds the opening and the
+        # mode from the geometry in the port plane, as CST does.
+        return "waveguide", ""
     if text in {"probe", "field probe", "voltage probe"}:
         return "probe", ""
     if any(token in text for token in ("floquet", "unit cell", "unit-cell")):

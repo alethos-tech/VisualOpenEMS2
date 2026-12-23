@@ -1893,10 +1893,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             fimport_menu,
-            "CST Studio Package\u2026",
+            "CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         add_action(
             fimport_menu,
@@ -2056,10 +2057,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             import_menu,
-            "CST Studio Package\u2026",
+            "CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         add_action(
             import_menu,
@@ -7547,13 +7549,17 @@ class MainWindow(QMainWindow):
             self._suggest_kicad_ports(path, notify_empty=False)
 
     def _on_import_cst(self) -> None:
-        """Pick a CST export package folder, manifest.json or ZIP."""
+        """Pick a native .cst project, or a CST export package folder, manifest.json or ZIP."""
         box = QMessageBox(self)
-        box.setWindowTitle("CST Studio Paket importieren")
-        box.setText("CST-Exportpaket auswählen:")
+        box.setWindowTitle("Import CST Studio")
+        box.setText("Choose a CST project or export package:")
         box.setInformativeText(
-            "Erwartet wird ein Ordner oder ZIP mit manifest.json und einer "
-            "STL pro Solid. Das native .cst-Projekt wird nicht gelesen."
+            "A native .cst project (CST 2020 or later) is read directly; its "
+            "STEP geometry is tessellated with FreeCAD. Alternatively, a folder "
+            "or ZIP with manifest.json and one STL per solid."
+        )
+        cst_btn = box.addButton(
+            ".cst project\u2026", QMessageBox.ButtonRole.AcceptRole
         )
         file_btn = box.addButton(
             "ZIP / manifest.json\u2026", QMessageBox.ButtonRole.AcceptRole
@@ -7563,7 +7569,14 @@ class MainWindow(QMainWindow):
         box.exec()
         clicked = box.clickedButton()
         path = ""
-        if clicked is file_btn:
+        if clicked is cst_btn:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "CST project (.cst)",
+                str(self.settings.work_path()),
+                "CST project (*.cst);;All files (*)",
+            )
+        elif clicked is file_btn:
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "CST-Exportpaket (ZIP oder manifest.json)",
@@ -7591,9 +7604,19 @@ class MainWindow(QMainWindow):
 
         spec = getattr(self.project, "cst", None) or CstSpec()
         work_root = self.settings.work_path() / "imported"
+        native = Path(path).suffix.lower() == ".cst"
+        if native:
+            self._log(
+                f"CST: reading native project {Path(path).name} "
+                "(FreeCAD tessellates the STEP geometry)\u2026"
+            )
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.processEvents()
         try:
             inspection = inspect_cst_package(
-                path, work_dir=work_root / "cst_packages"
+                path,
+                work_dir=work_root / "cst_packages",
+                freecad_cmd=self.settings.freecad_cmd,
             )
         except Exception as exc:  # noqa: BLE001 - GUI must report, not crash
             QMessageBox.critical(
@@ -7601,6 +7624,9 @@ class MainWindow(QMainWindow):
             )
             self._log(f"CST import failed: {exc}")
             return
+        finally:
+            if native:
+                QApplication.restoreOverrideCursor()
         if not inspection.ok:
             message = "\n".join(inspection.warnings) or "Unbekannter Fehler"
             QMessageBox.warning(self, "CST-Import", message)
