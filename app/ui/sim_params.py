@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from app.meshing.rules import air_margin_units, compute_targets
 from app.models.project import (
     CELLS_PER_WAVELENGTH_BY_PRESET,
+    DEFAULT_NUM_THREADS,
     BoundaryKind,
     BoundarySpec,
     MeshSpec,
@@ -210,7 +211,7 @@ class SimParamsPanel(QWidget):
         self.spn_end_criteria.setRange(-200.0, -1.0)
         self.spn_end_criteria.setSingleStep(1.0)
         self.spn_end_criteria.setSuffix(" dB")
-        self.spn_end_criteria.setValue(-50.0)
+        self.spn_end_criteria.setValue(-40.0)
         self.spn_end_criteria.setToolTip(
             "End criteria: residual energy level relative to the start (0 dB),\n"
             "e.g. -50 dB (= linear 1e-5). The run stops when the energy has\n"
@@ -223,10 +224,10 @@ class SimParamsPanel(QWidget):
         self.spn_num_threads = QSpinBox()
         self.spn_num_threads.setRange(0, 256)
         self.spn_num_threads.setSpecialValueText("Auto (all cores)")
-        self.spn_num_threads.setValue(0)
+        self.spn_num_threads.setValue(DEFAULT_NUM_THREADS)
         self.spn_num_threads.setToolTip(
             "Number of openEMS FDTD threads (numThreads).\n"
-            "0 = Auto (use all available cores).\n"
+            "0 = Auto: openEMS then runs the FDTD engine on 1 thread only.\n"
             "Set > 0 to limit CPU load or reserve cores for other tasks."
         )
         fconv.addRow("End criteria (energy)", self.spn_end_criteria)
