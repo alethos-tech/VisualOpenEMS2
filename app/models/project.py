@@ -466,9 +466,15 @@ class MeshSpec:
         return setup
 
 
+# New-project solver defaults. "0 = auto" builds the operator on all cores but
+# runs the openEMS FDTD engine on ONE thread, so the default is explicit.
+DEFAULT_NUM_THREADS = min(12, os.cpu_count() or 1)
+DEFAULT_END_CRITERIA = 1e-4  # -40 dB energy; -50 dB mostly added timesteps
+
+
 @dataclass
 class SimSpec:
-    end_criteria: float = 1e-5
+    end_criteria: float = DEFAULT_END_CRITERIA
     max_timesteps: int = 1_000_000
     max_time: float | None = None  # seconds; None => use end criteria
     # Pre-run advice: "ask" shows the warnings dialog, "abort" refuses the run,
@@ -477,7 +483,7 @@ class SimSpec:
     run_check_mode: str = "ask"
     nf2ff_enabled: bool = True
     field_dumps_enabled: bool = True
-    num_threads: int = 0  # 0 => all
+    num_threads: int = DEFAULT_NUM_THREADS  # 0 => openEMS auto (engine runs 1 thread)
     output_dir: str = ""  # relative to project work dir if empty
     # Antenna simulation mode (Simulation Parameters → "Antenna simulation"):
     # enforces >=15-20 cells/lambda (mesh preset), PML distance
