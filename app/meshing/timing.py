@@ -369,6 +369,40 @@ def _fmt_len(metres: float, unit_m: float) -> str:
     return f"{value:.4g} mm"
 
 
+def _compact_count(n: int) -> str:
+    """1 234 → '1.23 k', 4 560 000 → '4.56 M', 2.1e9 → '2.1 G'."""
+    for scale, suffix in ((1e9, "G"), (1e6, "M"), (1e3, "k")):
+        if n >= scale:
+            return f"{n / scale:.3g} {suffix}"
+    return str(n)
+
+
+def cell_count_text(rep: MeshTiming | None) -> str:
+    """Status-bar text: 'Mesh: 120 × 80 × 64 = 614 k cells'; '' without a grid."""
+    if rep is None or not rep.axes or rep.cells_total <= 0:
+        return ""
+    dims = " × ".join(str(rep.axes[a].n_cells) for a in "xyz" if a in rep.axes)
+    return f"Mesh: {dims} = {_compact_count(rep.cells_total)} cells"
+
+
+def cell_count_tooltip(rep: MeshTiming | None) -> str:
+    """Tooltip for :func:`cell_count_text` with the exact figures per axis."""
+    if rep is None or not rep.axes:
+        return ""
+    lines = [f"FDTD cells of the last mesh build: {rep.cells_total:,}".replace(",", " ")]
+    for name in "xyz":
+        axis = rep.axes.get(name)
+        if axis is None:
+            continue
+        lines.append(
+            f"  {name}: {axis.n_cells} cells "
+            f"(min {_fmt_len(axis.min_cell_m, rep.unit_m)}, "
+            f"max {_fmt_len(axis.max_cell_m, rep.unit_m)})"
+        )
+    lines.append("Includes the PML cells at the open boundaries.")
+    return "\n".join(lines)
+
+
 def summary_line(rep: MeshTiming) -> str:
     """One log line with the essentials (used right after a mesh build)."""
     if not rep.axes or not rep.dt_courant_s:

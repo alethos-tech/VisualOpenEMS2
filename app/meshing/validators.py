@@ -111,6 +111,7 @@ def validate_mesh(
     gap_lines: int = 3,
     gap_min_spacing_um: float = 0.1,
     include_ports: bool = True,
+    boundary=None,
 ) -> MeshReport:
     report = MeshReport()
     lines = _get_lines(csx)
@@ -145,7 +146,9 @@ def validate_mesh(
                     f"(lambda_min/10..15)",
                 )
             )
-        if st["worst_grading"] > max_grading:
+        # CSXCAD stores the lines as float32: a spacing graded at exactly the
+        # limit reads back a few 1e-7 above it
+        if st["worst_grading"] > max_grading * (1.0 + 1e-4):
             report.issues.append(
                 Issue(
                     "warning",
@@ -177,7 +180,7 @@ def validate_mesh(
             continue
         _check_port(report, lines, p, targets, polar=polar)
 
-    _check_primitive_bounds(report, csx, coord_system=coord_system)
+    _check_primitive_bounds(report, csx, coord_system=coord_system, boundary=boundary)
 
     # Feature-aware metal/port gaps (P0): report only gaps that the current
     # grid does not resolve yet, and carry the suggested lines so the Mesh
@@ -246,12 +249,19 @@ def validate_mesh(
     return report
 
 
-def _check_primitive_bounds(report: MeshReport, csx, coord_system: str = "cartesian") -> None:
+def _check_primitive_bounds(
+    report: MeshReport, csx, coord_system: str = "cartesian", boundary=None
+) -> None:
     """Every primitive AABB must sit inside the FDTD domain (GetSimArea).
 
     Material outside the domain is silently dropped by openEMS, which would
-    give wrong results without any runtime error - so flag it here.
+    give wrong results without any runtime error - so flag it here. The min
+    face of an axis with a symmetry plane is the exception: there the removed
+    half is cut off on purpose (app.meshing.symmetry).
     """
+    from app.meshing.symmetry import planes as _sym_planes
+
+    cut = set(_sym_planes(boundary)) if coord_system == "cartesian" else set()
     try:
         area = get_sim_area(csx)
         infos = iter_primitive_infos(csx, coord_system=coord_system)
@@ -260,6 +270,7 @@ def _check_primitive_bounds(report: MeshReport, csx, coord_system: str = "cartes
     hits = primitives_outside_domain(infos, area)
     report.stats["primitives_outside_domain"] = len(hits)
     axis_names = axis_labels(coord_system)
+    hits = [h for h in hits if not ("xyz"[h[1]] in cut and h[3] == "min")]
     for info, j, amount, side in hits:
         axis = axis_names[j]
         report.issues.append(

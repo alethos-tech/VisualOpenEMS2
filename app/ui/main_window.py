@@ -1546,6 +1546,10 @@ class MainWindow(QMainWindow):
             "100% = end criteria reached (minimum energy in dB).\n"
             "The marker shows the highest value reached (peak hold)."
         )
+        # Cell count of the last mesh build (set in _finish_mesh_build).
+        self.lbl_mesh_cells = QLabel("")
+        self.lbl_mesh_cells.setVisible(False)
+        self.status.addPermanentWidget(self.lbl_mesh_cells)
         self.lbl_engine = QLabel("")
         self.lbl_engine.setVisible(False)
         self.status.addPermanentWidget(self.lbl_engine)
@@ -1608,6 +1612,7 @@ class MainWindow(QMainWindow):
         # log-area options (show/hide the log panel, pick a log tab, …).
         for w in (
             self.status,
+            self.lbl_mesh_cells,
             self.lbl_engine,
             self.progress,
             self.progress_energy,
@@ -2195,6 +2200,17 @@ class MainWindow(QMainWindow):
             "The rule is stored in the project, so the preview and the solver "
             "script build the same grid.",
         )
+        self.act_critical_repair_all = add_action(
+            self.menu_critical,
+            "Repair all open regions (grouped)\u2026",
+            slot=self._on_repair_all_critical_cells,
+            tip="Plan one repair of every open, repairable finding at once: "
+            "regions of an axis that share grading room are merged, the preview "
+            "shows the whole-mesh timestep and runtime, and each region is "
+            "stored as a rule so a rebuild and the solver script match. Floor "
+            "'auto' keeps each region's own rule; a value applies one minimum "
+            "cell to all.",
+        )
         self.act_critical_remove = add_action(
             self.menu_critical,
             "Remove the offending line\u2026",
@@ -2663,6 +2679,13 @@ class MainWindow(QMainWindow):
         )
         add_action(
             hmenu,
+            "Mesh && domain rules of thumb\u2026",
+            slot=lambda: show_tab_help(self, "Mesh & Domain Rules of Thumb"),
+            tip="How to choose max/min cell, grading, PML distance, port box "
+            "and run settings, with a check-list",
+        )
+        add_action(
+            hmenu,
             "Variable sweep (geometry, mesh, runs)…",
             slot=lambda: show_tab_help(self, "Variable Sweep"),
             tip="Targets, values, mesh impact, run count, S-parameters vs NF2FF",
@@ -3016,6 +3039,12 @@ class MainWindow(QMainWindow):
             state = self.mesh_viewer.critical_action_state(cell)
         except Exception:  # noqa: BLE001
             state = {}
+        act_all = getattr(self, "act_critical_repair_all", None)
+        if act_all is not None:
+            try:
+                act_all.setEnabled(bool(self.mesh_viewer.open_repairable_cells()))
+            except Exception:  # noqa: BLE001
+                act_all.setEnabled(False)
         for name, key in (
             ("act_critical_repair", "repair"),
             ("act_critical_remove", "remove"),
@@ -3075,6 +3104,23 @@ class MainWindow(QMainWindow):
             )
         else:
             self._log(f"Critical cells: repair preview for {label}")
+
+    def _on_repair_all_critical_cells(self) -> None:
+        """Mesh menu: one grouped repair of every open critical region."""
+        self._show_mesh_viewer()
+        if not self.mesh_viewer.critical_count():
+            self._log("Critical cells: no marks yet - build the mesh first")
+            return
+        done = self.mesh_viewer.repair_all_open_cells()
+        if done is None:
+            self._log(
+                "Critical cells: nothing repairable - every open region is "
+                "bounded by authored coordinates (accept it instead)"
+            )
+        elif done:
+            self._log(f"Critical cells: grouped repair applied to {done} region(s)")
+        else:
+            self._log("Critical cells: grouped repair cancelled - grid unchanged")
 
     def _worst_open_critical(self):
         """The worst open finding (the Mesh menu has no cursor to aim with)."""
@@ -3179,7 +3225,20 @@ class MainWindow(QMainWindow):
         self._last_csx = None
         self._last_fdtd = None
         self._mesh_deleted = True
+        self._set_mesh_cell_count(None)
         self._log("Mesh deleted. Click 'Build Mesh' to recreate it.")
+
+    def _set_mesh_cell_count(self, timing) -> None:
+        """Show the cell count of the last mesh build in the status bar."""
+        from app.meshing.timing import cell_count_text, cell_count_tooltip
+
+        label = getattr(self, "lbl_mesh_cells", None)
+        if label is None:
+            return
+        text = cell_count_text(timing)
+        label.setText(text)
+        label.setToolTip(cell_count_tooltip(timing))
+        label.setVisible(bool(text))
 
     def _on_prepare_scene(self) -> None:
         """Show geometry + domain box + NF2FF box WITHOUT building a mesh.
@@ -3207,6 +3266,7 @@ class MainWindow(QMainWindow):
             return
         self._last_csx = result.csx
         self._last_fdtd = result.fdtd
+        self._set_mesh_cell_count(None)  # scene only: no mesh yet
         try:
             self.mesh_viewer.set_project_context(
                 project=self.project,
@@ -3217,6 +3277,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_auto_grid(result.auto_mesh_lines)
             self.mesh_viewer.set_csx(result.csx)
             self._mesh_sig = self._mesh_signature()
+            self._grid_sig = self._grid_params_signature()
             self._mesh_deleted = False
             self._sync_scene_info()
             self._set_mesh_report("\n".join(result.lines))
@@ -3450,6 +3511,7 @@ class MainWindow(QMainWindow):
             self._allow_auto_results = auto_results
             self._allow_auto_nf2ff = auto_nf2ff
         self._reset_engine_progress()
+        self._set_mesh_cell_count(None)  # the old mesh's cells no longer apply
         self.status.clearMessage()
         self.status.showMessage("Ready")
 
@@ -5523,6 +5585,7 @@ class MainWindow(QMainWindow):
         if dlg.panel.patch_group_visible:
             self.sim_params.patch_params = dict(dlg.panel.patch_params)
         self._on_sim_params_changed()
+        self._check_mesh_outdated_after_apply("Simulation Parameters")
         self._log(
             "Simulation parameters applied: "
             f"end_criteria={self.project.sim.end_criteria:g}, "
@@ -5589,6 +5652,7 @@ class MainWindow(QMainWindow):
             f"start={m.start_frequency:.6g}, stop={m.stop_frequency:.6g}, "
             f"target={(m.target_frequency or 0.0):.6g}"
         )
+        self._check_mesh_outdated_after_apply("Mesh Parameters")
         self._refresh_run_script_if_generated()
 
     def _refresh_run_script_if_generated(self) -> None:
@@ -6768,6 +6832,7 @@ class MainWindow(QMainWindow):
                 )
                 self.mesh_viewer.set_csx(csx)
                 self._mesh_sig = self._mesh_signature()
+                self._grid_sig = self._grid_params_signature()
                 self._log(f"Mesh Viewer: loaded recorded mesh {xml}")
                 return True
             except Exception as e:  # noqa: BLE001
@@ -6802,6 +6867,53 @@ class MainWindow(QMainWindow):
         }
         blob = _json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _grid_params_signature(self) -> str:
+        """Hash of the parameter-dialog settings that shape the grid/domain.
+
+        Frequencies, mesh preset, boundary, PML, air margin, symmetry and the
+        antenna-mode knobs: exactly what Simulation/Mesh Parameters -> Apply
+        can change without touching geometry.  Recorded at every build, so an
+        Apply that changes it can mark the drawn grid as outdated.
+        """
+        import hashlib
+        import json as _json
+        from dataclasses import asdict
+
+        sim = self.project.sim
+        payload = {
+            "mesh": asdict(self.project.mesh),
+            "boundary": asdict(self.project.boundary),
+            "antenna": [
+                bool(getattr(sim, "antenna_mode", False)),
+                getattr(sim, "antenna_pml_lambda", None),
+                getattr(sim, "antenna_cells_per_wavelength", None),
+            ],
+        }
+        blob = _json.dumps(payload, sort_keys=True, default=str)
+        return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _check_mesh_outdated_after_apply(self, source: str) -> None:
+        """After a parameter Apply: flag the drawn grid if it no longer fits."""
+        viewer = getattr(self, "mesh_viewer", None)
+        if viewer is None or getattr(viewer, "_csx", None) is None:
+            return
+        built = getattr(self, "_grid_sig", None)
+        try:
+            now = self._grid_params_signature()
+        except Exception:  # noqa: BLE001 — a hint must never break Apply
+            return
+        if built is None or built == now:
+            if built == now and hasattr(viewer, "set_mesh_outdated"):
+                viewer.set_mesh_outdated("")
+            return
+        if hasattr(viewer, "set_mesh_outdated"):
+            viewer.set_mesh_outdated(source)
+        self._log(
+            f"{source} changed the domain/mesh settings: the Mesh Viewer still "
+            "shows the grid of the last build (lines can lie outside the new "
+            "domain). Click Build Mesh before Fit NF2FF / Run."
+        )
 
     def _ensure_mesh_viewer_content(self, prefer_recorded: bool = True) -> None:
         """Show the last mesh when the Mesh Viewer is opened.
@@ -10424,6 +10536,23 @@ class MainWindow(QMainWindow):
         self.project.sim.nf2ff_enabled = True
         self.chk_nf2ff.setChecked(True)
         self._log(f"NF2FF fitted to geometry + air margin≈{margin:.3g}: {n.start} → {n.stop}")
+        from app.meshing.bounds import (
+            NF2FF_RECOMMENDED_CLEARANCE_LAMBDA,
+            nf2ff_air_margin_advice,
+        )
+
+        quarter = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * float(t.lambda_min_units)
+        if margin < quarter * (1.0 - 1e-6):
+            # The fit is capped by the PML rule (λ/4 + 2 cells kept to the
+            # PML): pressing Fit again gives the same box, so say what to
+            # enlarge instead of leaving the pre-run warning unexplained.
+            advice = nf2ff_air_margin_advice(self.project.mesh, self.project.sim, t)
+            self._log(
+                f"WARNING NF2FF: the box is only {margin:.4g} from the geometry "
+                f"(< lambda/4 = {quarter:.4g}) because the air margin leaves no "
+                f"more room before the PML; needed air margin ≈ "
+                f"{advice['air_margin']:.4g}. Fix: {advice['text']}."
+            )
         self._refresh_tree()
         self._update_viewer_nf2ff()
 
@@ -11565,6 +11694,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_csx(CSX, keep_view=True)
             self._mesh_sig = self._mesh_signature()
             self._viewer_geometry_sig = self._mesh_sig
+            self._grid_sig = self._grid_params_signature()
             self._sync_scene_info()
             if auto:
                 # The auto build runs in the background; if an object was
@@ -11604,6 +11734,7 @@ class MainWindow(QMainWindow):
         text = "\n".join(lines)
         self._set_mesh_report(text)
         self._last_mesh_timing = getattr(result, "timing", None)
+        self._set_mesh_cell_count(self._last_mesh_timing)
         self._last_coord_diag = getattr(result, "coord_diag", None)
         if self._last_mesh_timing is not None:
             from app.meshing.timing import summary_line

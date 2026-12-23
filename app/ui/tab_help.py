@@ -29,6 +29,7 @@ TAB_ORDER = [
     "Project Templates",
     "Polarization & Phase Center",
     "Antenna Simulation",
+    "Mesh & Domain Rules of Thumb",
     "Cylindrical Mesh",
     "PEC Interiors",
     "Waveguide Port Gaps",
@@ -609,6 +610,18 @@ Tab Simulation-Parameter
       “All sides equal” + “Apply to all six” sets every face in one action;
       individual faces can still be changed afterwards.
     • Air margin around geometry + min cell size.
+    • Symmetry planes (CST-style): per axis None / PEC / PMC at a coordinate
+      (default 0). Only the side at coordinate >= the plane is simulated and
+      its min face becomes the wall; two planes keep a quarter of the cells.
+      PEC (electric wall) where E is normal to the plane, PMC (magnetic wall)
+      where E lies in it — for a guide whose mode has E along y: x = 0 PMC,
+      y = 0 PEC. The build compares the geometry with its mirror image and
+      warns when it is not symmetric, when a port lies in the removed half or
+      when a lumped port is cut. A waveguide port checks the wall against its
+      solved mode and stops the run if it is wrong (the wrong wall cuts the
+      mode off: S11 near 0 dB). S-parameters need no correction; use the
+      mode-solver waveguide port (verified). NF2FF mirrors the cut face and
+      scales the port power to the full structure. Not in cylindrical mode.
     • Apply Patch Params — feeds / patch size for the patch antenna example.
 
   Antenna simulation (group below Boundary conditions)
@@ -869,6 +882,11 @@ Where to find it
   • Mesh Viewer, right-click a mark → Critical cells (N open)
   • Mesh menu → Critical cells (N open) — the same actions; without a cursor
     the target is the worst open finding
+  • Mesh menu → Critical cells → "Repair all open regions (grouped)…" —
+    one preview and one apply for every open, repairable finding. Marks of
+    one axis that share grading room are merged into one region; floor
+    "auto (per region)" keeps each region's own rule, a value applies the
+    same minimum cell to all. Each region is stored as its own rule.
   • Mesh menu / Mesh Parameters → "Enforce min cell size (repair)"
 
 What a mark tells you
@@ -2624,6 +2642,106 @@ Run() options
 
 Threads (numThreads), EndCriteria (dB) and NrTS are on the Simulation
 Parameters window — not repeated here.
+""",
+    "Mesh & Domain Rules of Thumb": """MESH & DOMAIN RULES OF THUMB — set the parameters yourself
+
+Work through the sections in order: wavelengths, cell sizes, domain,
+ports, run control. Section 8 lists what to check after each step.
+Example numbers are for an antenna simulated from 24 to 26 GHz.
+
+0. Wavelengths to work with
+   • λ [mm] = 300 / f [GHz]
+   • Cell sizes use λ at f_stop (the shortest wavelength).
+     Example: 300 / 26 = 11.5 mm.
+   • The domain size uses λ at f_start (the longest wavelength).
+     Example: 300 / 24 = 12.5 mm.
+
+1. Max cell size — sets accuracy and cell count
+   • Quick runs, S11 trends:  λ/15  (density preset "medium", ~0.7 % phase error)
+   • Final patterns and gain: λ/20  (density preset "high",   ~0.4 % phase error)
+   • Keep the Mesh-tab max cell goal and the antenna density preset the
+     SAME. If the goal is coarser (e.g. λ/12 with density 20), Fit NF2FF
+     reserves room for the larger cells and squeezes the box against the
+     antenna, so the near-field warning does not go away.
+   • Cell count grows roughly with N³: λ/15 → λ/20 ≈ 2.2× more cells.
+
+2. Min cell size — protects the geometry and sets the timestep
+   • Min cell ≤ the smallest distance between two parallel faces along
+     that axis (slot width, tooth thickness, step height). If two faces
+     are closer than the min cell, one of them is dropped and blurred onto
+     a neighbouring line. For stepped or corrugated parts this ruins S11.
+   • Min cell is a FLOOR, not a target. Setting it smaller than the
+     geometry needs has no effect (λ/60 and λ/50 can give the same grid).
+     Set it slightly below the smallest feature and stop there.
+   • Timestep ≈ proportional to the smallest cell. Halving the smallest
+     cell roughly doubles the number of timesteps. Avoid going far below
+     ~λ/100 unless a feature forces it.
+   • Use the per-axis values (min cellsize x/y/z) when only one axis has
+     small features (e.g. only z for a stack of thin steps).
+
+3. Grading
+   • Use 1.3–1.4. 1.5 saves only ~1 % of cells and usually makes the
+     timestep worse.
+   • Grading warnings up to ~2 in the build log are acceptable. Above that,
+     lower the min cell or look for near-duplicate faces.
+
+4. Domain size (Simulation Parameters → Antenna simulation → PML distance)
+   • Air needed around the antenna (the MINIMUM):
+       λ/4  from the antenna to the NF2FF box (outside the reactive near field)
+     + λ/4  from the NF2FF box to the PML
+     + 2 × max cell of slack
+   • As a PML-distance factor: 0.5 + 2/N, where N = cells per λ. Round up:
+       N = 20 → 0.60 λ      N = 15 → 0.62–0.65 λ
+     Below ~0.57 λ the far field is unreliable. Larger only costs time.
+   • Shrinking the air usually saves less than expected (often ~25 %). Air
+     cells are large; most cells sit inside the antenna.
+   • After Build Mesh → Fit NF2FF to Geometry: if the box is still too
+     close, the log prints the PML distance you need.
+   • Keep the PML at 8 cells.
+   • Use symmetry planes whenever geometry and excitation allow it.
+     A quarter model has about 4× fewer cells.
+
+5. Ports and feed
+   • Put the port box edges on real geometry faces (e.g. the waveguide
+     inner walls). Edges in free space add extra grid lines.
+   • The excitation plane radiates both ways. Close anything behind the
+     port start (PEC backshort), or it radiates backwards. Symptoms:
+     efficiency > 1 and NaN gain.
+
+6. Frequencies and run control
+   • NF2FF frequencies must lie inside [f_start, f_stop].
+   • End criterion: −50 dB for final runs, −40 dB for quick checks.
+   • max timesteps is only a safety cap. It changes the worst-case ETA,
+     not the real run time.
+
+7. Estimating run time
+   • Time ≈ cells × timesteps / speed
+       timesteps ≈ simulated time ÷ dt. Take the simulated time from a
+       previous run of the same design: "end-criteria … reached after N
+       timesteps" × "FDTD timestep is" in the log. Closed or resonant
+       structures (backshorts, corrugations) ring much longer than open ones:
+       a closed feed can make the same antenna need several times longer.
+       speed in MC/s (million cell updates per second) is printed in the
+       simulation log; typically 15–55 and it varies between runs.
+   • Example: 0.85 M cells × 60,000 steps ÷ 25 MC/s ≈ 34 min.
+   • Use the "ETA ~ … (energy)" value in the status bar once the energy
+     has started to fall; the "max" value is only the worst case.
+
+8. Workflow and what to check
+   1. Set Simulation Parameters, then Mesh parameters.
+   2. Build Mesh. In the log, check:
+        – cell count and timestep
+        – grading warnings (≤ 2)
+        – "imported-solid face planes on the grid" lists the axes you need
+      The Mesh Viewer title shows "MESH OUTDATED" when settings changed
+      after the last build: rebuild before going on.
+   3. Fit NF2FF to Geometry. There should be no warning. If there is one,
+      apply the suggested PML distance and go back to step 2.
+   4. Quick run first (λ/15, −40 dB), then the final run (λ/20, −50 dB).
+   5. Check the results:
+        – efficiency close to 1 (or below), no NaN gain
+        – S11 stable between the λ/15 and λ/20 runs. If not, the mesh
+          is still too coarse somewhere.
 """,
     "Antenna Simulation": """ANTENNA SIMULATION — settings that keep FDTD results trustworthy
 
