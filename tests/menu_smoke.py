@@ -230,6 +230,7 @@ def test_menu_structure_and_shortcuts() -> None:
         "Preset: PCB Hairpin Bandpass (2.4 GHz)\u2026",
         "Preset: GPS L1 Patch (1.57542 GHz)\u2026",
         "Preset: WR62 Waveguide (10 GHz)\u2026",
+        "Preset: WR62 Waveguide, CST-style Mode-Solver Ports\u2026",
         "",
         "New project from template\u2026",
         "Save current project as template\u2026",

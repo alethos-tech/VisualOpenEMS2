@@ -1985,6 +1985,14 @@ class MainWindow(QMainWindow):
             btn=self.btn_wr62,
             tip="Straight WR62 guide, 100 mm, TE10 at 10 GHz, E/H/J dumps",
         )
+        add_action(
+            pmenu,
+            "Preset: WR62 Waveguide, CST-style Mode-Solver Ports\u2026",
+            slot=self._on_load_wr62_mode_ports,
+            tip="The WR62 guide with waveguide ports whose faces cover the whole "
+            "guide end; a 2-D mode solver finds the opening and feeds TE10 "
+            "(openEMS 0.37)",
+        )
         pmenu.addSeparator()
         self.act_template_new = add_action(
             pmenu,
@@ -8995,13 +9003,24 @@ class MainWindow(QMainWindow):
 
     def _on_load_wr62(self) -> None:
         """Load the straight WR62 waveguide preset (E/H/J field dumps)."""
+        self._load_wr62_preset("rect_waveguide")
+
+    def _on_load_wr62_mode_ports(self) -> None:
+        """Load the WR62 preset with CST-style 2-D mode-solver ports."""
+        self._load_wr62_preset("waveguide")
+
+    def _load_wr62_preset(self, port_type: str) -> None:
         from app.csxcad_builder.primitives import wr62_waveguide_primitives
 
+        mode_ports = port_type == "waveguide"
         self._current_file_path = None
-        work = self.settings.work_path() / "wr62_waveguide"
+        folder = "wr62_waveguide_modeports" if mode_ports else "wr62_waveguide"
+        work = self.settings.work_path() / folder
         work.mkdir(parents=True, exist_ok=True)
 
-        project, prims = wr62_waveguide_primitives(f0=10.0e9, length=100.0, excite="in")
+        project, prims = wr62_waveguide_primitives(
+            f0=10.0e9, length=100.0, excite="in", port_type=port_type
+        )
         self.project = project
         self.primitives = prims
         self.project.primitives = list(prims)
@@ -9013,7 +9032,7 @@ class MainWindow(QMainWindow):
         self._refresh_ports()
         self._refresh_materials()
 
-        saved = project.save(work / "wr62_waveguide.fcsim.json")
+        saved = project.save(work / f"{folder}.fcsim.json")
         try:
             self.vtk_viewer.set_work_dir(work)
             self.vtk_viewer.set_geometry(prims, unit_m=1e-3)
@@ -9030,6 +9049,14 @@ class MainWindow(QMainWindow):
             "Run All Ports (Ctrl+Shift+R) completes the 2x2 S-matrix.",
             f"Project: {saved}",
         ]
+        if mode_ports:
+            lines[4] = (
+                "Two CST-style waveguide ports (2-D mode solver): each port face "
+                "covers the whole guide end, walls included; the solver finds the "
+                "opening and its modes. Build Mesh shows the port modes "
+                f"({work / 'port_modes'}); a run feeds TE10 from mode files "
+                "(openEMS 0.37). Run All Ports completes the 2x2 S-matrix."
+            )
         self.geom_info.setPlainText("\n".join(lines))
         self._update_window_title()
         self._log("WR62 waveguide preset loaded")
@@ -14475,7 +14502,9 @@ class MainWindow(QMainWindow):
         grp = QGroupBox("Port defaults")
         pform = QFL(grp)
         cmb_ptype = QComboBox()
-        cmb_ptype.addItems(["lumped", "msl", "rect_waveguide", "circ_waveguide"])
+        cmb_ptype.addItems(
+            ["lumped", "msl", "rect_waveguide", "circ_waveguide", "waveguide"]
+        )
         cmb_ptype.setCurrentText(
             str(getattr(self.settings, "default_port_type", "lumped") or "lumped")
         )
