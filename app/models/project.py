@@ -35,6 +35,31 @@ DumpType = Literal[
 UNIT_TO_METERS = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6}
 
 
+def project_file_stem(name: str | Path) -> str:
+    """Project name without any ``.fcsim`` / ``.json`` suffix.
+
+    The Save dialog shows ``antenna.fcsim.json`` as ``antenna.fcsim`` when
+    Windows hides known extensions; a name typed that way came back as
+    ``antenna.fcsim.fcsim.json``.  Every trailing ``.json`` / ``.fcsim``
+    (any case, repeated) is removed.
+    """
+    text = Path(str(name)).name.strip()
+    while True:
+        low = text.lower()
+        for suffix in (".json", ".fcsim"):
+            if low.endswith(suffix) and len(text) > len(suffix):
+                text = text[: -len(suffix)].rstrip()
+                break
+        else:
+            return text
+
+
+def normalized_project_path(path: str | Path) -> Path:
+    """``<folder>/<stem>.fcsim.json`` for any name the user typed."""
+    path = Path(path)
+    return path.with_name(project_file_stem(path.name) + PROJECT_EXT)
+
+
 def mm_per_unit(unit: str) -> float:
     """Millimetres per drawing unit (``m``/``cm``/``mm``/``um``)."""
     try:
@@ -1158,8 +1183,8 @@ class Project:
 
     def save(self, path: Path | str) -> Path:
         path = Path(path)
-        if path.suffix == "":
-            path = path.with_name(path.name + PROJECT_EXT)
+        if path.suffix == "" or path.name.lower().endswith((".fcsim", ".fcsim.fcsim.json")):
+            path = normalized_project_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = self.to_dict()
         # The JSON is the anchor: store project-owned paths relative to its

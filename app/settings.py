@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.paths import app_root, default_work_dir, settings_path
+from app.paths import app_root, default_scratch_dir, default_work_dir, settings_path
 from app.platform_tools import (
     default_freecad_cmd,
     default_freecad_gui,
@@ -34,6 +34,9 @@ class AppSettings:
     openems_root: str = str(OPENEMS_ROOT_DEFAULT)
     simulation_python: str = str(PYTHON_DEFAULT)
     work_dir: str = str(DEFAULT_WORKDIR)
+    #: folder for throwaway GUI output (mesh preview, AppCSXCAD hand-off XML);
+    #: empty => default_scratch_dir(), outside the work dir
+    scratch_dir: str = ""
     #: folder for user project templates (normal .fcsim.json files)
     template_dir: str = str(settings_path().parent / "templates")
     default_unit: str = "mm"  # mm | um | m
@@ -177,6 +180,13 @@ class AppSettings:
 
     def work_path(self) -> Path:
         p = Path(self.work_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def scratch_path(self) -> Path:
+        """Folder for throwaway GUI output; created on demand."""
+        raw = str(self.scratch_dir or "").strip()
+        p = Path(raw).expanduser() if raw else default_scratch_dir()
         p.mkdir(parents=True, exist_ok=True)
         return p
 

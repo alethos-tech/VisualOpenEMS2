@@ -162,6 +162,7 @@ progress bars, runtime/ETA and messages disappear.
 | Simulation Python | `c:\Python\WPy64-31150\python-3.11.5.amd64\python.exe` |
 | openEMS root | `c:\openEMS` |
 | Work dir | `C:\Users\istra\Documents\claude_ps\VisualOpenEMS\work` |
+| Scratch dir | empty = `%LOCALAPPDATA%\VisualOpenEMS\scratch` (mesh preview PNG, AppCSXCAD view XML, default for saved logs; kept out of the work dir) |
 
 **MCP (AI control, off by default).** The Settings dialog contains the *MCP
 (AI control)* group:
@@ -1180,7 +1181,7 @@ contains no ODB++ parser, dialog or menu entries. In a source checkout
 ## 6. Simulate
 
 1. **Build Mesh**
-   - Check: mesh cells, ports, preview (`mesh_preview.png`)
+   - Check: mesh cells, ports, preview (`mesh_preview.png` in the scratch dir)
    - Viewer shows the 3D geometry
 2. **Run Simulation**
    - Log panel: openEMS running, max_timesteps, end_criteria
