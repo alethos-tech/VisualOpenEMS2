@@ -8,6 +8,8 @@ import pytest
 from app.meshing.timing import (
     CELLS_PER_LAMBDA_MIN,
     analyse_lines,
+    cell_count_text,
+    cell_count_tooltip,
     courant_timestep,
     report_lines,
     summary_line,
@@ -108,3 +110,19 @@ def test_text_renderers() -> None:
     assert "Courant limit dt" in body
     assert "cell size x" in body.lower()
     assert "Findings:" in body
+
+
+def test_cell_count_for_the_status_bar() -> None:
+    rep = analyse_lines(LINES, unit_m=0.001, f_max_hz=3e9)
+    assert cell_count_text(rep) == "Mesh: 3 × 2 × 1 = 6 cells"
+    tip = cell_count_tooltip(rep)
+    assert "x: 3 cells" in tip and "min 0.1 mm" in tip
+    big = analyse_lines(
+        {"x": np.arange(201.0), "y": np.arange(151.0), "z": np.arange(101.0)},
+        unit_m=0.001,
+        f_max_hz=3e9,
+    )
+    assert cell_count_text(big) == "Mesh: 200 × 150 × 100 = 3 M cells"
+    assert "3 000 000" in cell_count_tooltip(big)
+    # no grid (scene only / mesh deleted): the label is hidden
+    assert cell_count_text(None) == "" and cell_count_tooltip(None) == ""

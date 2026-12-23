@@ -316,8 +316,13 @@ def _check_nf2ff(
     clearance, face = nf2ff_box_clearance_units(primitives, start, stop)
     if math.isfinite(clearance):
         targets = compute_targets(mesh)
+        from app.meshing.bounds import (
+            NF2FF_RECOMMENDED_CLEARANCE_LAMBDA,
+            nf2ff_air_margin_advice,
+        )
+
         lambda_min = float(targets.lambda_min_units)
-        quarter = 0.25 * lambda_min
+        quarter = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * lambda_min
         if clearance <= 0.0:
             # The box cuts into the structure (or only touches it).  Fitting
             # the box to the geometry margin is safe: it changes no mesh line.
@@ -339,6 +344,7 @@ def _check_nf2ff(
                 )
             )
         elif clearance < quarter:
+            advice = nf2ff_air_margin_advice(mesh, sim, targets)
             result.issues.append(
                 RunIssue(
                     code="nf2ff_clearance_low",
@@ -348,9 +354,12 @@ def _check_nf2ff(
                         f"The box is only {clearance:.4g} {unit} from the "
                         f"geometry on {face} (< lambda/4 = {quarter:.4g} "
                         f"{unit}). The reactive near field can overestimate "
-                        "Prad/efficiency and distort the pattern. Use "
-                        "'Fit NF2FF to Geometry' with a larger air margin, or "
-                        "enable Antenna simulation mode and rebuild the mesh."
+                        "Prad/efficiency and distort the pattern. The fit "
+                        "keeps lambda/4 + 2 cells between the box and the "
+                        "PML, so a box this close means the air margin is "
+                        "too small: it needs about "
+                        f"{advice['air_margin']:.4g} {unit}. Fix: "
+                        f"{advice['text']}."
                     ),
                     fixable=False,
                 )

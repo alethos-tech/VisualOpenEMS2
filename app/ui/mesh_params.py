@@ -43,7 +43,7 @@ from app.meshing.rules import (
     mesh_profile,
     resolve_mesh_profile,
 )
-from app.models.project import Project
+from app.models.project import CELL_GOAL_FIELDS, Project
 from app.simulation.excitation import (
     available_kinds,
     describe_excitation,
@@ -63,6 +63,12 @@ from app.ui.freq_units import (
 from app.ui.tab_help import show_tab_help
 
 DENSITY_PRESETS: list[str] = ["low", "medium", "high", "very_high"]
+#: (label, mode) of the cell-size goal selector next to each cell-size field.
+GOAL_MODE_ITEMS: list[tuple[str, str]] = [
+    ("length", "absolute"),
+    ("\u03bbmin / N", "lambda"),
+    ("max cell / N", "max_ratio"),
+]
 DRAWING_UNITS: list[str] = ["mm", "um", "m"]
 COORD_SYSTEMS: list[str] = ["cartesian", "cylindrical"]
 
@@ -335,10 +341,20 @@ class MeshParamsPanel(QWidget):
             "Off (default) = easyMesh decides; the report still lists the cells\n"
             "that set the timestep."
         )
-        fm.addRow("Refined cell size", self.spn_refined)
-        fm.addRow("Min cell size", self.spn_min_cell)
-        fm.addRow("Min cell size (Z)", self.spn_min_cell_z)
-        fm.addRow("Max cell size", self.spn_max_cell)
+        # Cell-size goals: each size is a length, lambda_min/N or max/N.
+        self._goal_spins: dict[str, QDoubleSpinBox] = {
+            "max_cellsize": self.spn_max_cell,
+            "refined_cellsize": self.spn_refined,
+            "min_cellsize": self.spn_min_cell,
+            "min_cellsize_z": self.spn_min_cell_z,
+        }
+        self._goal_combos: dict[str, QComboBox] = {}
+        self._goal_prev: dict[str, str] = {}
+        self._goal_guard = False
+        fm.addRow("Max cell size", self._goal_row("max_cellsize"))
+        fm.addRow("Refined cell size", self._goal_row("refined_cellsize"))
+        fm.addRow("Min cell size", self._goal_row("min_cellsize"))
+        fm.addRow("Min cell size (Z)", self._goal_row("min_cellsize_z"))
         fm.addRow("Max grading ratio", self.spn_grading)
         fm.addRow("Num lines (edge gaps)", self.spn_num_lines)
         fm.addRow("Coordinate system", self.cmb_coords)
@@ -558,6 +574,122 @@ class MeshParamsPanel(QWidget):
         set_spin_hz(spin, hz, self._unit())
 
     # --- signal handlers (lazy: widgets only, project untouched) ---------
+    # --- cell-size goals (length | lambda_min/N | max/N) -------------------
+    def _goal_row(self, name: str) -> QWidget:
+        """Spin box of one cell size plus its goal-mode selector."""
+        spin = self._goal_spins[name]
+        combo = QComboBox()
+        for label, mode in GOAL_MODE_ITEMS:
+            if name == "max_cellsize" and mode == "max_ratio":
+                continue
+            combo.addItem(label, mode)
+        combo.setToolTip(
+            "How this cell size is defined:\n"
+            "length - an absolute size in drawing units (0 = auto).\n"
+            "\u03bbmin / N - N cells per free-space wavelength at f_max, as\n"
+            "CST 'cells per wavelength' (e.g. N = 20 -> \u03bbmin/20).\n"
+            "max cell / N - a fraction of the resolved max cell (CST\n"
+            "'fraction of maximum cell'); with an automatic max cell the\n"
+            "openEMS \u03bbmin/10 cap is the base.\n"
+            "Switching converts the value so the cell size stays the same; the\n"
+            "goal follows later frequency changes automatically."
+        )
+        combo.currentIndexChanged.connect(
+            lambda _i, n=name: self._on_goal_mode_changed(n)
+        )
+        self._goal_combos[name] = combo
+        self._goal_prev[name] = "absolute"
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(spin, 1)
+        lay.addWidget(combo)
+        return row
+
+    def _goal_mode(self, name: str) -> str:
+        return str(self._goal_combos[name].currentData() or "absolute")
+
+    def _style_goal_spin(self, name: str, mode: str) -> None:
+        spin = self._goal_spins[name]
+        if mode == "absolute":
+            spin.setPrefix("")
+            spin.setDecimals(4)
+            spin.setRange(0.0, 1_000_000.0)
+            spin.setSingleStep(0.01)
+        else:
+            spin.setPrefix("N = ")
+            spin.setDecimals(2)
+            spin.setRange(0.0, 100_000.0)
+            spin.setSingleStep(1.0)
+
+    def _set_goal_mode(self, name: str, mode: str) -> None:
+        """Select *mode* without converting the value (loading/profiles)."""
+        combo = self._goal_combos[name]
+        index = combo.findData(mode)
+        self._goal_guard = True
+        try:
+            combo.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            self._goal_guard = False
+        self._goal_prev[name] = self._goal_mode(name)
+        self._style_goal_spin(name, self._goal_prev[name])
+
+    def _goal_lengths(self, mesh) -> dict[str, float]:  # noqa: ANN001
+        """Drawing-unit length of every cell-size field (0 = auto)."""
+        resolved = mesh.resolved_cell_goals()
+        return {n: float(getattr(resolved, n, None) or 0.0) for n in CELL_GOAL_FIELDS}
+
+    def _on_goal_mode_changed(self, name: str) -> None:
+        if self._goal_guard:
+            return
+        new_mode = self._goal_mode(name)
+        old_mode = self._goal_prev.get(name, "absolute")
+        # Length before the switch, from the widgets as they still are.
+        self.sync_mesh_freqs(self._draft, "range")
+        mesh = self._draft.mesh
+        self._goal_combos[name].blockSignals(True)
+        index = self._goal_combos[name].findData(old_mode)
+        self._goal_combos[name].setCurrentIndex(index)
+        self._write_cell_goals(mesh)
+        index = self._goal_combos[name].findData(new_mode)
+        self._goal_combos[name].setCurrentIndex(index)
+        self._goal_combos[name].blockSignals(False)
+        length = self._goal_lengths(mesh)[name]
+        lam = mesh.lambda_min_units()
+        base = self._goal_lengths(mesh)["max_cellsize"] or (lam / 10.0)
+        if length <= 0.0:
+            value = 0.0
+        elif new_mode == "lambda":
+            value = lam / length if lam > 0 else 0.0
+        elif new_mode == "max_ratio":
+            value = base / length
+        else:
+            value = length
+        self._goal_prev[name] = new_mode
+        self._style_goal_spin(name, new_mode)
+        self._goal_spins[name].setValue(value)
+        self._refresh_readout_from_draft()
+
+    def _write_cell_goals(self, mesh) -> None:  # noqa: ANN001
+        """Write the four cell sizes and their goals into *mesh*.
+
+        A goal field also stores its resolved length, so code that reads the
+        plain field (reports, checks) sees the same number as the mesher.
+        """
+        goals: dict[str, dict[str, float | str]] = {}
+        for name in CELL_GOAL_FIELDS:
+            value = float(self._goal_spins[name].value())
+            mode = self._goal_mode(name)
+            if mode == "absolute" or value <= 0.0:
+                setattr(mesh, name, value or None)
+            else:
+                goals[name] = {"mode": mode, "n": value}
+        mesh.cell_goals = goals or None
+        if goals:
+            resolved = mesh.resolved_cell_goals()
+            for name in goals:
+                setattr(mesh, name, getattr(resolved, name, None))
+
     def _on_profile_toggled(self, key: str, checked: bool) -> None:
         if not checked or self._profile_guard:
             return
@@ -573,6 +705,8 @@ class MeshParamsPanel(QWidget):
         profile = mesh_profile(self._draft.mesh, key)
         self._profile_guard = True
         try:
+            for name in CELL_GOAL_FIELDS:
+                self._set_goal_mode(name, "absolute")
             self.cmb_preset.setCurrentText(str(profile["preset"]))
             self.spn_refined.setValue(float(profile["refined_cellsize"]))
             self.spn_min_cell.setValue(float(profile["min_cellsize"]))
@@ -757,10 +891,11 @@ class MeshParamsPanel(QWidget):
             self._freq_guard = False
         self._update_excitation_state()
         # mesh overrides
-        self.spn_refined.setValue(float(m.refined_cellsize or 0.0))
-        self.spn_min_cell.setValue(float(m.min_cellsize or 0.0))
-        self.spn_min_cell_z.setValue(float(getattr(m, "min_cellsize_z", None) or 0.0))
-        self.spn_max_cell.setValue(float(m.max_cellsize or 0.0))
+        for name in CELL_GOAL_FIELDS:
+            mode, n = m.cell_goal(name)
+            self._set_goal_mode(name, mode)
+            value = n if mode != "absolute" else float(getattr(m, name, None) or 0.0)
+            self._goal_spins[name].setValue(value)
         self.spn_grading.setValue(float(m.max_grading_ratio or 2.0))
         self.spn_num_lines.setValue(int(getattr(m, "num_lines", 5) or 5))
         dirs = str(getattr(m, "dirs", "xyz") or "xyz")
@@ -810,10 +945,7 @@ class MeshParamsPanel(QWidget):
         # mesh overrides
         m = project.mesh
         m.mesh_profile = self._selected_profile  # type: ignore[assignment]
-        m.refined_cellsize = float(self.spn_refined.value()) or None
-        m.min_cellsize = float(self.spn_min_cell.value()) or None
-        m.min_cellsize_z = float(self.spn_min_cell_z.value()) or None
-        m.max_cellsize = float(self.spn_max_cell.value()) or None
+        self._write_cell_goals(m)
         m.max_grading_ratio = float(self.spn_grading.value())
         m.num_lines = int(self.spn_num_lines.value())
         m.dirs = self.cmb_dirs.currentText()
@@ -833,6 +965,7 @@ class MeshParamsPanel(QWidget):
     # --- live readout ----------------------------------------------------
     def _refresh_readout_from_draft(self) -> None:
         self.sync_mesh_freqs(self._draft, "range")
+        self._write_cell_goals(self._draft.mesh)
         self.refresh_readout(self._draft)
         self.computed_changed.emit()
 
@@ -851,6 +984,18 @@ class MeshParamsPanel(QWidget):
             )
             info.append(f"max_cell    = {t.max_cell_units:.6g} {unit}")
             info.append(f"target_cell = {t.target_cell_units:.6g} {unit}")
+            resolved = m.resolved_cell_goals()
+            lam = m.lambda_min_units()
+            for name in CELL_GOAL_FIELDS:
+                mode, n = m.cell_goal(name)
+                if mode == "absolute":
+                    continue
+                value = float(getattr(resolved, name, 0.0) or 0.0)
+                rule = f"lambda_min/{n:g}" if mode == "lambda" else f"max_cell/{n:g}"
+                per_lam = f", {lam / value:.3g} cells/lambda" if value > 0 else ""
+                info.append(
+                    f"goal {name:<16} = {rule} -> {value:.6g} {unit}{per_lam}"
+                )
         except Exception as e:  # noqa: BLE001
             info.append(f"targets: {e!r}")
         info.append("")

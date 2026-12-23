@@ -83,7 +83,9 @@ def _domain_grid_lines(primitives, mesh, boundary, targets):
     margins = air_margin_units(mesh, list(boundary.air_margin), targets)
     dlo = [lo[i] - float(margins[2 * i]) for i in range(3)]
     dhi = [hi[i] + float(margins[2 * i + 1]) for i in range(3)]
-    return dlo, dhi
+    from app.meshing.symmetry import clip_box
+
+    return clip_box(dlo, dhi, boundary)
 
 
 def build_scene_csx(
@@ -517,6 +519,13 @@ def build_mesh_and_validate(
                 )
             except Exception:  # noqa: BLE001 — protection must not block a build
                 _protected = None
+            try:
+                from app.meshing.stl_planes import stl_plane_setup
+
+                _stl_planes = stl_plane_setup(project, primitives, mesh.manual_mesh_lines)
+            except Exception as e:  # noqa: BLE001 — never block a build
+                _log(f"imported-solid face planes skipped: {e}")
+                _stl_planes = None
             setup = generate_mesh(
                 CSX,
                 mesh,
@@ -525,6 +534,7 @@ def build_mesh_and_validate(
                 primitives_mesh_setup=primitives_mesh_setup,
                 ports=active_ports,
                 protected=_protected,
+                stl_planes=_stl_planes,
             )
         # Zero-thickness PEC sheets only get their 1 nm thickness once the grid
         # exists — the mesher must see the authored geometry.
@@ -692,6 +702,7 @@ def build_mesh_and_validate(
             ports=active_ports,
             max_grading=mesh.effective_max_grading_ratio(),
             coord_system=mesh.coord_system,
+            boundary=project.boundary,
         )
         lines.extend(report_to_lines(report))
         # Timing / feasibility picture of THIS mesh (smallest cell -> timestep,
