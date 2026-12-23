@@ -3391,6 +3391,12 @@ class AntennaPatternViewer(QWidget):
             window = self.vtk_iren.GetRenderWindow()
             window.SetMultiSamples(0)
             window.AddRenderer(self.vtk_renderer)
+            # Drag-to-rotate: VTK's default style switch starts in joystick
+            # mode (holding the button keeps the pattern spinning).  Wheel,
+            # +/- and the right button are handled in eventFilter.
+            self.vtk_iren.SetInteractorStyle(
+                vtk.vtkInteractorStyleTrackballCamera()
+            )
             self.vtk_iren.Initialize()
             self.vtk_iren.AddObserver(
                 "EndInteractionEvent", self._on_vtk_interaction
@@ -3993,7 +3999,8 @@ class AntennaPatternViewer(QWidget):
         bar.GetLabelTextProperty().SetFontSize(10)
         bar.SetPosition(0.86, 0.10)
         bar.SetPosition2(0.12, 0.72)
-        renderer.AddActor2D(bar)
+        # AddActor2D was removed in VTK 9.7; AddViewProp works in every version.
+        renderer.AddViewProp(bar)
         self.vtk_scalar_bar = bar
 
         # Create the orientation marker once per VTK instance.  A new
