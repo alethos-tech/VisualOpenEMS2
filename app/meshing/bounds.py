@@ -179,10 +179,28 @@ def domain_box_units(project: Any, primitives: list[dict]) -> tuple[list[float],
         air = [0.0] * 6
     if len(air) != 6:
         air = [0.0] * 6
-    return (
-        [lo[i] - air[2 * i] for i in range(3)],
-        [hi[i] + air[2 * i + 1] for i in range(3)],
-    )
+    # easyMesh puts the PML cells OUTSIDE the air margin (``PML_8`` appends 8
+    # cells of the max cell size), and openEMS absorbs inside the grid: the
+    # domain the solver uses therefore ends that much further out.  Without
+    # it the outline sat 8 cells inside the grid and the PML lines looked
+    # like mesh outside the domain.
+    pml = [0.0] * 6
+    try:
+        from app.meshing.rules import compute_targets as _ct
+
+        boundary = project.boundary
+        n_pml = int(getattr(boundary, "pml_size", 8) or 0)
+        eff = project.effective_mesh() if hasattr(project, "effective_mesh") else project.mesh
+        cell = float(_ct(eff).max_cell_units)
+        kinds = [boundary.xmin, boundary.xmax, boundary.ymin, boundary.ymax, boundary.zmin, boundary.zmax]
+        pml = [n_pml * cell if str(k).upper().startswith("PML") else 0.0 for k in kinds]
+    except Exception:  # noqa: BLE001 — the outline must not depend on meshing
+        pml = [0.0] * 6
+    box_lo = [lo[i] - air[2 * i] - pml[2 * i] for i in range(3)]
+    box_hi = [hi[i] + air[2 * i + 1] + pml[2 * i + 1] for i in range(3)]
+    from app.meshing.symmetry import clip_box
+
+    return clip_box(box_lo, box_hi, getattr(project, "boundary", None))
 
 
 def nf2ff_box_clearance_units(
@@ -296,37 +314,193 @@ def nf2ff_center_offset(
     return max(abs(float(center[i]) - c[i]) for i in range(3))
 
 
+#: NF2FF box placement rule, shared by the automatic fit, the pre-run check and
+#: the tests: the box stands at least ``λ/10`` off the geometry and at least
+#: ``λ/4`` inside the PML, both at λ_min (the highest sweep frequency).
+NF2FF_MIN_GEOMETRY_CLEARANCE_LAMBDA = 0.1
+NF2FF_MIN_PML_CLEARANCE_LAMBDA = 0.25
+#: Cells of slack kept between the PML rule and the air margin: the PML lines
+#: and the box faces are both snapped onto the grid, which can eat up to about
+#: a cell each out of the nominal distance.
+NF2FF_PML_SNAP_SLACK_CELLS = 2.0
+
+
+def nf2ff_clearance_limits_units(targets: Any) -> tuple[float, float]:
+    """``(min geometry clearance, min PML clearance)`` of the NF2FF box, drawing units."""
+    lam = float(targets.lambda_min_units)
+    return (
+        NF2FF_MIN_GEOMETRY_CLEARANCE_LAMBDA * lam,
+        NF2FF_MIN_PML_CLEARANCE_LAMBDA * lam,
+    )
+
+
+def _ruled_margin_units(desired: float, air: float, targets: Any) -> float:
+    """Clamp a desired box margin to the placement rule for a given air margin.
+
+    The box may stand off the geometry by at most ``air − λ/4 − slack`` (so it
+    keeps λ/4 from the PML) and by at least ``λ/10``.  When the air margin is
+    too small for both, the geometry clearance wins and the pre-run check
+    reports the PML violation, telling the user to enlarge the air margin.
+    """
+    geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    if air <= 0.0:
+        return max(desired, geo_min)
+    slack = NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+    cap = air - pml_min - slack
+    return max(geo_min, min(desired, cap))
+
+
+def nf2ff_required_air_margin_units(targets: Any) -> float:
+    """Smallest air margin (geometry → PML) that satisfies the placement rule."""
+    geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    return geo_min + pml_min + NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+
+
+#: Stand-off below which the pre-run check reports the NF2FF box as sitting in
+#: the reactive near field (λ/4 at λ_min).  Stricter than the λ/10 floor of the
+#: placement rule: λ/10 still records a usable surface, λ/4 is the recommended
+#: distance, and the fit reaches it whenever the air margin leaves room.
+NF2FF_RECOMMENDED_CLEARANCE_LAMBDA = 0.25
+
+
+def nf2ff_air_margin_advice(mesh: Any, sim: Any, targets: Any) -> dict:
+    """What it takes to give the fitted NF2FF box a λ/4 geometry clearance.
+
+    Returns ``{"clearance", "air_margin"}`` in drawing units (the λ/4 target
+    and the smallest air margin that lets the fit reach it: λ/4 + λ/4 to the
+    PML + snap slack), plus ``"antenna_pml_lambda"`` — the Antenna-mode "PML
+    distance" factor (× λ at f_start, rounded up to 0.05) that yields that air
+    margin — and ``"text"``, a one-line instruction naming the GUI field.
+    """
+    import math
+
+    from app.meshing.rules import wavelength_m
+
+    lam = float(targets.lambda_min_units)
+    clearance = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * lam
+    _geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    slack = NF2FF_PML_SNAP_SLACK_CELLS * float(targets.max_cell_units)
+    air = clearance + pml_min + slack
+    f_lo = min(float(mesh.start_frequency or 0.0), float(mesh.stop_frequency or 0.0))
+    if f_lo <= 0.0:
+        f_lo = float(targets.f_max_hz)
+    lam_start = wavelength_m(f_lo, 1.0) / float(targets.unit_m)
+    factor = math.ceil(air / lam_start * 20.0 - 1e-9) / 20.0 if lam_start > 0 else 0.0
+    if getattr(sim, "antenna_mode", False):
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Antenna "
+            f"simulation -> PML distance >= {factor:.2f} x lambda (air margin "
+            f">= {air:.4g}), Apply, Build Mesh, then Fit NF2FF"
+        )
+    else:
+        text = (
+            "Simulation Parameters -> Simulation-Parameter tab -> Boundary "
+            "conditions -> untick 'Air margin auto' and set the air margin "
+            f">= {air:.4g} (or Antenna simulation mode with PML distance >= "
+            f"{factor:.2f} x lambda), Apply, Build Mesh, then Fit NF2FF"
+        )
+    return {
+        "clearance": clearance,
+        "air_margin": air,
+        "antenna_pml_lambda": factor,
+        "text": text,
+    }
+
+
+def nf2ff_pml_clearance_units(
+    lines: list[Any], pml_cells: list[int], start: list[float], stop: list[float]
+) -> tuple[float, str]:
+    """Minimum distance from the NF2FF box to the inner PML boundary.
+
+    ``lines`` are the x, y, z grid lines; ``pml_cells`` the PML thickness in
+    cells of each face (``xmin, xmax, ymin, ymax, zmin, zmax``; 0 for a face
+    that is not PML).  Returns ``(clearance, face)``; ``(inf, "")`` when no face
+    is PML.  Negative means the box reaches into the PML.
+    """
+    import math
+
+    names = ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")
+    best = (math.inf, "")
+    for axis in range(3):
+        grid = sorted(float(v) for v in lines[axis])
+        lo = min(float(start[axis]), float(stop[axis]))
+        hi = max(float(start[axis]), float(stop[axis]))
+        n_lo, n_hi = int(pml_cells[2 * axis]), int(pml_cells[2 * axis + 1])
+        if n_lo > 0 and len(grid) > n_lo:
+            best = min(best, (lo - grid[n_lo], names[2 * axis]))
+        if n_hi > 0 and len(grid) > n_hi:
+            best = min(best, (grid[-1 - n_hi] - hi, names[2 * axis + 1]))
+    return best
+
+
 def nf2ff_fit_margin_units(mesh: Any, sim: Any, boundary: Any, targets: Any) -> float:
     """Distance from the geometry bbox to the NF2FF box, in drawing units.
 
-    Antenna mode (``sim.antenna_mode``): ``sim.antenna_nf2ff_lambda`` × λ at
-    f_start — λ at the LOWEST band frequency so the surface reaches the far
-    field for the whole band — clamped to 0.8× the domain air margin so the box
-    stays strictly inside the PML.
+    The desired stand-off is ``sim.antenna_nf2ff_lambda`` × λ at f_start in
+    antenna mode (``sim.antenna_mode``), else λ/2 at f_max.  It is then held to
+    the placement rule (:func:`_ruled_margin_units`): at least λ/10 off the
+    geometry, at least λ/4 (plus two cells of snapping slack) inside the PML.
 
-    Otherwise (PCB / generic runs): λ/2 at f_max, clamped to 80 % of the air
-    margin.  The old ``0.7 × λ/4`` box (0.175 λ) sat in the reactive near
-    field of electrically large structures — a horn at 12.5 GHz had only
-    3.7 mm stand-off (λ/4 = 5.2 mm) and its NF2FF Prad came out ~2× the
-    accepted port power (efficiency > 1).  Half a wavelength keeps the
-    integration surface in the radiating near field while still fitting
-    inside the PML clearance.
+    The former cap — 0.8 × the air margin — left only 0.2 × the air margin to
+    the PML: with the default λ/2 margin at W-band that was 0.4 mm nominal and
+    one cell (0.18 mm) after the grid snap, so the recording surface sat in the
+    PML's reach.  An equivalence-principle surface does not need λ/2 of
+    stand-off; it needs to enclose every source and to record clean fields,
+    which the PML does not provide.  The 'Edit box…' dialog (manual mode) can
+    still place the box anywhere; the pre-run check then reports a violation.
     """
     from app.meshing.rules import wavelength_m
 
+    air = domain_air_margin_units(mesh, sim, boundary, targets)
     if getattr(sim, "antenna_mode", False):
         f_lo = min(float(mesh.start_frequency or 0.0), float(mesh.stop_frequency or 0.0))
         if f_lo <= 0.0:
             f_lo = targets.f_max_hz
         frac = float(getattr(sim, "antenna_nf2ff_lambda", 0.5) or 0.5)
-        margin = frac * wavelength_m(f_lo, 1.0) / targets.unit_m
-        air = domain_air_margin_units(mesh, sim, boundary, targets)
-        if air > 0.0:
-            margin = min(margin, 0.8 * air)
-        return margin
-    lam = wavelength_m(max(mesh.start_frequency, mesh.stop_frequency), 1.0)
-    margin = 0.5 * lam / targets.unit_m
-    air = domain_air_margin_units(mesh, sim, boundary, targets)
-    if air > 0.0:
-        margin = min(margin, 0.8 * air)
-    return margin
+        desired = frac * wavelength_m(f_lo, 1.0) / targets.unit_m
+    else:
+        lam = wavelength_m(max(mesh.start_frequency, mesh.stop_frequency), 1.0)
+        desired = 0.5 * lam / targets.unit_m
+    return _ruled_margin_units(desired, air, targets)
+
+
+def fit_dump_box_to_grid(
+    start: list[float], stop: list[float], lines: list[list[float]], tol: float = 1e-6
+) -> tuple[list[float], list[float], list[str]] | None:
+    """Fit a field-dump box into the FDTD grid; return ``(lo, hi, notes)``.
+
+    ``lines`` are the x, y and z grid lines (drawing units).  Every axis is
+    clipped to the domain, so a dump drawn for the full structure still records
+    the computed part of a symmetry model.  A flat dump that lies on an outer
+    face of the domain (a symmetry wall, PEC/PMC or the PML edge) records no
+    usable field there, so it is moved to the next grid line inward.  ``notes``
+    says what was changed; it is empty when the box already fitted.  Return
+    ``None`` when the box misses the domain on some axis.
+    """
+    lo = [min(float(start[i]), float(stop[i])) for i in range(3)]
+    hi = [max(float(start[i]), float(stop[i])) for i in range(3)]
+    notes: list[str] = []
+    for i, axis in enumerate("xyz"):
+        grid = sorted(float(v) for v in lines[i])
+        if len(grid) < 2:
+            continue
+        g0, g1 = grid[0], grid[-1]
+        if hi[i] < g0 - tol or lo[i] > g1 + tol:
+            return None
+        flat = hi[i] - lo[i] <= tol
+        if not flat and (lo[i] < g0 - tol or hi[i] > g1 + tol):
+            lo[i], hi[i] = max(lo[i], g0), min(hi[i], g1)
+            notes.append(
+                f"{axis} clipped to the computed domain {lo[i]:.6g} .. {hi[i]:.6g}"
+            )
+        if flat and len(grid) >= 3:
+            face = "min" if abs(lo[i] - g0) <= tol else "max" if abs(lo[i] - g1) <= tol else ""
+            if face:
+                lo[i] = hi[i] = grid[1] if face == "min" else grid[-2]
+                notes.append(
+                    f"plane on the {axis}{face} domain face (symmetry or boundary "
+                    f"wall, no usable field there) moved one cell inside to "
+                    f"{axis} = {lo[i]:.6g}"
+                )
+    return lo, hi, notes
+

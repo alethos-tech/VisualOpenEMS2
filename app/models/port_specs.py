@@ -79,6 +79,38 @@ def _circ_error(port: Any, start: Any = None, stop: Any = None) -> str | None:
     return None
 
 
+def _mode_port_error(port: Any, start: Any = None, stop: Any = None) -> str | None:
+    """Validate a CST-style waveguide port (face box + 2-D mode solver)."""
+    name = str(getattr(port, "name", "?") or "?")
+    axis = str(getattr(port, "direction", "") or "").strip().lower()
+    if axis not in ("x", "y", "z"):
+        return f"waveguide port '{name}': the propagation axis must be x, y or z"
+    st = list(start if start is not None else getattr(port, "start", [0, 0, 0]))
+    sp = list(stop if stop is not None else getattr(port, "stop", [0, 0, 0]))
+    ax = "xyz".index(axis)
+    for k in ((ax + 1) % 3, (ax + 2) % 3):
+        if abs(float(sp[k]) - float(st[k])) <= 0.0:
+            return (
+                f"waveguide port '{name}': the port face needs a width along "
+                f"{'xyz'[k]} - Start and Stop must span the waveguide cross-section "
+                f"normal to {axis}"
+            )
+    if bool(getattr(port, "excite_port", False)) and float(sp[ax]) == float(st[ax]):
+        return (
+            f"waveguide port '{name}': an excited port needs a length along {axis} "
+            "(Start and Stop must differ there; the sign sets the direction into "
+            "the structure)"
+        )
+    opts = dict(getattr(port, "options", {}) or {})
+    try:
+        mode = int(opts.get("wg_mode_index", 1) or 1)
+    except (TypeError, ValueError):
+        mode = 0
+    if mode < 1:
+        return f"waveguide port '{name}': the mode number must be 1 or higher"
+    return None
+
+
 def _msl_axes(port: Any, start: Any = None, stop: Any = None) -> tuple[str, ...]:
     # Lazy import: app.simulation.__init__ imports script_gen, which imports
     # this registry; a module-level import would close that circle.
@@ -125,6 +157,7 @@ class PortSpec:
     show_strip_height: bool = False
     show_cpw_gap: bool = False
     show_metal: bool = False
+    show_mode_solver: bool = False
     hint: str = ""
     direction_tip: str = ""
 
@@ -288,11 +321,24 @@ PORT_SPECS: dict[str, PortSpec] = {
     ),
     "waveguide": PortSpec(
         kind="waveguide",
-        label="Arbitrary waveguide",
+        label="Waveguide (2-D mode solver)",
         method="AddWaveGuidePort",
+        extended=True,
         reference="extracted",
-        validate=_no_error,
-        ui=False,
+        validate=_mode_port_error,
+        show_resistance=False,
+        direction_label="Propagation axis",
+        show_mode_solver=True,
+        hint=(
+            "CST-style waveguide port: draw <b>Start/Stop</b> over the whole "
+            "port face (it may be larger than the opening - metal in the face "
+            "is excluded, its edge is a wall). A 2-D solver finds the TE/TM "
+            "modes of the opening before the run and feeds the selected one; "
+            "<b>sign(Stop - Start)</b> along the axis points into the "
+            "structure. The guide must continue into the PML behind the port. "
+            "Requires openEMS 0.37."
+        ),
+        direction_tip="Axis normal to the port face (the propagation axis).",
     ),
     "probe": PortSpec(
         kind="probe",

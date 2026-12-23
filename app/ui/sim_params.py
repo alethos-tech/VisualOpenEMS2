@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from app.meshing.rules import air_margin_units, compute_targets
 from app.models.project import (
     CELLS_PER_WAVELENGTH_BY_PRESET,
+    DEFAULT_NUM_THREADS,
     BoundaryKind,
     BoundarySpec,
     MeshSpec,
@@ -152,6 +153,11 @@ class SimParamsPanel(QWidget):
         self.txt_nf2ff_freqs.editingFinished.connect(self._on_form_edited)
         for cb in self.cmb_b.values():
             cb.currentTextChanged.connect(self._on_form_edited)
+        for cb in self.cmb_sym.values():
+            cb.currentIndexChanged.connect(self._on_symmetry_changed)
+            cb.currentIndexChanged.connect(self._on_form_edited)
+        for sp in self.spn_sym.values():
+            sp.valueChanged.connect(self._on_form_edited)
         self.btn_b_all.clicked.connect(self._apply_all_boundary)
         for cb in self.cmb_b.values():
             cb.currentTextChanged.connect(self._refresh_boundary_all_combo)
@@ -210,7 +216,7 @@ class SimParamsPanel(QWidget):
         self.spn_end_criteria.setRange(-200.0, -1.0)
         self.spn_end_criteria.setSingleStep(1.0)
         self.spn_end_criteria.setSuffix(" dB")
-        self.spn_end_criteria.setValue(-50.0)
+        self.spn_end_criteria.setValue(-40.0)
         self.spn_end_criteria.setToolTip(
             "End criteria: residual energy level relative to the start (0 dB),\n"
             "e.g. -50 dB (= linear 1e-5). The run stops when the energy has\n"
@@ -223,10 +229,10 @@ class SimParamsPanel(QWidget):
         self.spn_num_threads = QSpinBox()
         self.spn_num_threads.setRange(0, 256)
         self.spn_num_threads.setSpecialValueText("Auto (all cores)")
-        self.spn_num_threads.setValue(0)
+        self.spn_num_threads.setValue(DEFAULT_NUM_THREADS)
         self.spn_num_threads.setToolTip(
             "Number of openEMS FDTD threads (numThreads).\n"
-            "0 = Auto (use all available cores).\n"
+            "0 = Auto: openEMS then runs the FDTD engine on 1 thread only.\n"
             "Set > 0 to limit CPU load or reserve cores for other tasks."
         )
         fconv.addRow("End criteria (energy)", self.spn_end_criteria)
@@ -325,6 +331,49 @@ class SimParamsPanel(QWidget):
             self.spn_air_sides[axis] = sp
             fb.addRow(f"Air margin {axis}", sp)
         inner.addWidget(g_b)
+
+        # --- Symmetry planes (CST-style) ---
+        g_sym = QGroupBox("Symmetry planes")
+        self.g_sym = g_sym
+        fs = QFormLayout(g_sym)
+        sym_note = QLabel(
+            "Simulate only the half at coordinate >= the plane (two planes: a "
+            "quarter). The structure and its excitation must be mirror-symmetric "
+            "about the plane.\n"
+            "PEC (electric wall): E is normal to the plane.  PMC (magnetic wall): "
+            "E lies in the plane.\n"
+            "Waveguide whose mode has E along y (e.g. the dog-bone TE mode): "
+            "x = 0 -> PMC, y = 0 -> PEC.\n"
+            "S-parameters need no correction; the field dumps show the simulated "
+            "part only. A waveguide port checks the wall against its mode and "
+            "stops the run if it does not fit."
+        )
+        sym_note.setWordWrap(True)
+        fs.addRow(sym_note)
+        self.cmb_sym: dict[str, QComboBox] = {}
+        self.spn_sym: dict[str, QDoubleSpinBox] = {}
+        for axis in ("x", "y", "z"):
+            row = QHBoxLayout()
+            cb = QComboBox()
+            cb.addItem("None", "none")
+            cb.addItem("PEC - electric wall (E normal)", "PEC")
+            cb.addItem("PMC - magnetic wall (E tangential)", "PMC")
+            cb.setToolTip(
+                f"Symmetry plane normal to {axis}: only {axis} >= plane is "
+                f"simulated and the {axis}min face becomes this wall."
+            )
+            sp = QDoubleSpinBox()
+            sp.setRange(-1.0e6, 1.0e6)
+            sp.setDecimals(6)
+            sp.setValue(0.0)
+            sp.setPrefix(f"{axis} = ")
+            sp.setToolTip("Position of the plane (drawing units)")
+            row.addWidget(cb, 2)
+            row.addWidget(sp, 1)
+            self.cmb_sym[axis] = cb
+            self.spn_sym[axis] = sp
+            fs.addRow(f"Plane normal to {axis}", row)
+        inner.addWidget(g_sym)
 
         # --- PCB simulation presets ---------------------------------------
         g_pcb = QGroupBox("PCB simulation")
@@ -797,6 +846,20 @@ class SimParamsPanel(QWidget):
 
     # --- project <-> form ---
 
+    def _on_symmetry_changed(self, *_args: Any) -> None:
+        """A symmetry plane owns its axis' min face: show that on the combo."""
+        for axis, cb in self.cmb_sym.items():
+            kind = str(cb.currentData() or "none")
+            face = self.cmb_b.get(f"{axis}min")
+            self.spn_sym[axis].setEnabled(kind != "none")
+            if face is None:
+                continue
+            on = kind != "none"
+            face.setEnabled(not on)
+            face.setToolTip(
+                f"Set by the {axis} symmetry plane: {kind} on {axis}min" if on else ""
+            )
+
     def write_to_project(self, project: Project) -> None:
         m: MeshSpec = project.mesh
         # the spin is in dB (e.g. -50) -> store the linear energy ratio (1e-5)
@@ -811,6 +874,10 @@ class SimParamsPanel(QWidget):
         b: BoundarySpec = project.boundary
         for axis, cb in self.cmb_b.items():
             setattr(b, axis, cb.currentText())  # type: ignore[arg-type]
+        b.symmetry = {
+            axis: str(cb.currentData() or "none") for axis, cb in self.cmb_sym.items()
+        }
+        b.symmetry_plane = [float(self.spn_sym[a].value()) for a in ("x", "y", "z")]
         b.pml_size = int(self.spn_pml.value())
         if self.chk_antenna.isChecked():
             # Antenna mode owns the air margin: PML distance x λ(f_start),
@@ -911,6 +978,13 @@ class SimParamsPanel(QWidget):
             else ""
         )
         self.chk_nf2ff_enabled.setEnabled(not polar)
+        if hasattr(self, "g_sym"):
+            self.g_sym.setEnabled(not polar)
+            self.g_sym.setToolTip(
+                "Symmetry planes are not available in cylindrical mode" if polar else ""
+            )
+            if not polar:
+                self._on_symmetry_changed()
         self.btn_fit_nf2ff.setEnabled(not polar)
         self.btn_edit_nf2ff.setEnabled(not polar)
         self.chk_nf2ff_enabled.setToolTip(nf_tip)
@@ -947,6 +1021,15 @@ class SimParamsPanel(QWidget):
                 kind = "PML"
             cb.setCurrentText(kind)
         self._refresh_boundary_all_combo()
+        _sym = dict(getattr(b, "symmetry", None) or {})
+        _plane = list(getattr(b, "symmetry_plane", None) or [0.0, 0.0, 0.0]) + [0.0] * 3
+        for i, (axis, cb) in enumerate(self.cmb_sym.items()):
+            kind = str(_sym.get(axis, "none") or "none").upper()
+            idx = cb.findData(kind if kind in ("PEC", "PMC") else "none")
+            with QSignalBlocker(cb), QSignalBlocker(self.spn_sym[axis]):
+                cb.setCurrentIndex(max(0, idx))
+                self.spn_sym[axis].setValue(float(_plane[i] or 0.0))
+        self._on_symmetry_changed()
         self.spn_pml.setValue(int(b.pml_size or 8))
         air = list(b.air_margin or ["auto"] * 6)
         is_auto = all(a == "auto" or a is None for a in air)

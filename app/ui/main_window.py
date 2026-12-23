@@ -1139,6 +1139,7 @@ class MainWindow(QMainWindow):
         # The viewer itself is the tab page: a wrapper layout could keep it at
         # its size hint and leave an empty strip around it.
         self.mesh_viewer = MeshGeometryViewer(work_dir=self.settings.work_path())
+        self.mesh_viewer.scratch_dir = self.settings.scratch_path()
         self.mesh_viewer.set_colors(getattr(self.settings, "mesh_viewer_colors", None))
         self.mesh_viewer.set_critical_threshold(
             float(getattr(self.settings, "mesh_critical_min_penalty", 1.0) or 1.0),
@@ -1545,6 +1546,10 @@ class MainWindow(QMainWindow):
             "100% = end criteria reached (minimum energy in dB).\n"
             "The marker shows the highest value reached (peak hold)."
         )
+        # Cell count of the last mesh build (set in _finish_mesh_build).
+        self.lbl_mesh_cells = QLabel("")
+        self.lbl_mesh_cells.setVisible(False)
+        self.status.addPermanentWidget(self.lbl_mesh_cells)
         self.lbl_engine = QLabel("")
         self.lbl_engine.setVisible(False)
         self.status.addPermanentWidget(self.lbl_engine)
@@ -1560,10 +1565,40 @@ class MainWindow(QMainWindow):
         self.lbl_eta = QLabel("")
         self.lbl_eta.setVisible(False)
         self.lbl_eta.setToolTip(
-            "Estimated remaining wall-clock time, extrapolated from the "
-            "engine's current seconds/timestep and the remaining timesteps."
+            "Estimated remaining wall-clock time.\n"
+            "~ (energy): when the energy end criterion will be reached at the "
+            "current decay rate (dB per timestep, fitted to the recent energy "
+            "readings) - runs normally stop here.\n"
+            "max / <= (max TS): worst case, running all max_timesteps; shown "
+            "alone until the energy has started to decay."
         )
         self.status.addPermanentWidget(self.lbl_eta)
+        # Post-processing badge: the solver has exited but the run script is
+        # still writing S-params / field slices / NF2FF.  Results are loaded
+        # only when that finishes, so tell the user why the tabs are empty.
+        self.lbl_postproc = QLabel("")
+        self.lbl_postproc.setVisible(False)
+        self.lbl_postproc.setStyleSheet(
+            "QLabel { background: #fff3cd; color: #5c4400; "
+            "padding: 2px 8px; border-radius: 3px; }"
+        )
+        self.lbl_postproc.setToolTip(
+            "The FDTD solver has finished. The raw output is now being "
+            "post-processed:\n"
+            "  1/3  S-parameters (sparams.s1p / sparams.json)\n"
+            "  2/3  field slice images\n"
+            "  3/3  NF2FF far-field transform (3D antenna pattern)\n\n"
+            "S-parameters are shown as soon as step 1 has written the .s1p;\n"
+            "the Antenna Pattern tab is filled when NF2FF is done. NF2FF can "
+            "take several minutes for a large box or many frequencies."
+        )
+        self.status.addPermanentWidget(self.lbl_postproc)
+        self._postproc_stage: str | None = None
+        self._early_sparams_run: tuple[Path, float] | None = None
+        self._postproc_t0: float | None = None
+        self._postproc_timer = QTimer(self)
+        self._postproc_timer.setInterval(1000)
+        self._postproc_timer.timeout.connect(self._show_postproc_status)
         # Security-relevant MCP state: a red badge is visible whenever an
         # MCP client can control this window (Settings -> MCP, off by default).
         self.lbl_mcp = QLabel("")
@@ -1577,6 +1612,7 @@ class MainWindow(QMainWindow):
         # log-area options (show/hide the log panel, pick a log tab, …).
         for w in (
             self.status,
+            self.lbl_mesh_cells,
             self.lbl_engine,
             self.progress,
             self.progress_energy,
@@ -1893,10 +1929,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             fimport_menu,
-            "CST Studio Package\u2026",
+            "CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         add_action(
             fimport_menu,
@@ -1953,6 +1990,14 @@ class MainWindow(QMainWindow):
             "Preset: WR62 Waveguide (10 GHz)\u2026",
             btn=self.btn_wr62,
             tip="Straight WR62 guide, 100 mm, TE10 at 10 GHz, E/H/J dumps",
+        )
+        add_action(
+            pmenu,
+            "Preset: WR62 Waveguide, CST-style Mode-Solver Ports\u2026",
+            slot=self._on_load_wr62_mode_ports,
+            tip="The WR62 guide with waveguide ports whose faces cover the whole "
+            "guide end; a 2-D mode solver finds the opening and feeds TE10 "
+            "(openEMS 0.37)",
         )
         pmenu.addSeparator()
         self.act_template_new = add_action(
@@ -2048,10 +2093,11 @@ class MainWindow(QMainWindow):
         )
         add_action(
             import_menu,
-            "CST Studio Package\u2026",
+            "CST Studio (.cst / Package)\u2026",
             slot=self._on_import_cst,
-            tip="CST-Exportpaket (manifest.json + STL pro Solid, Ordner oder "
-            "ZIP) mit Materialien, Ports, Frequenz und R\u00e4ndern importieren",
+            tip="Import a native CST project (.cst) or a CST export package "
+            "(manifest.json + one STL per solid, folder or ZIP) with materials, "
+            "ports, frequency range and boundaries",
         )
         add_action(
             import_menu,
@@ -2155,6 +2201,17 @@ class MainWindow(QMainWindow):
             "finding with the largest runtime penalty (needs a built mesh). "
             "The rule is stored in the project, so the preview and the solver "
             "script build the same grid.",
+        )
+        self.act_critical_repair_all = add_action(
+            self.menu_critical,
+            "Repair all open regions (grouped)\u2026",
+            slot=self._on_repair_all_critical_cells,
+            tip="Plan one repair of every open, repairable finding at once: "
+            "regions of an axis that share grading room are merged, the preview "
+            "shows the whole-mesh timestep and runtime, and each region is "
+            "stored as a rule so a rebuild and the solver script match. Floor "
+            "'auto' keeps each region's own rule; a value applies one minimum "
+            "cell to all.",
         )
         self.act_critical_remove = add_action(
             self.menu_critical,
@@ -2624,6 +2681,13 @@ class MainWindow(QMainWindow):
         )
         add_action(
             hmenu,
+            "Mesh && domain rules of thumb\u2026",
+            slot=lambda: show_tab_help(self, "Mesh & Domain Rules of Thumb"),
+            tip="How to choose max/min cell, grading, PML distance, port box "
+            "and run settings, with a check-list",
+        )
+        add_action(
+            hmenu,
             "Variable sweep (geometry, mesh, runs)…",
             slot=lambda: show_tab_help(self, "Variable Sweep"),
             tip="Targets, values, mesh impact, run count, S-parameters vs NF2FF",
@@ -2977,6 +3041,12 @@ class MainWindow(QMainWindow):
             state = self.mesh_viewer.critical_action_state(cell)
         except Exception:  # noqa: BLE001
             state = {}
+        act_all = getattr(self, "act_critical_repair_all", None)
+        if act_all is not None:
+            try:
+                act_all.setEnabled(bool(self.mesh_viewer.open_repairable_cells()))
+            except Exception:  # noqa: BLE001
+                act_all.setEnabled(False)
         for name, key in (
             ("act_critical_repair", "repair"),
             ("act_critical_remove", "remove"),
@@ -3036,6 +3106,23 @@ class MainWindow(QMainWindow):
             )
         else:
             self._log(f"Critical cells: repair preview for {label}")
+
+    def _on_repair_all_critical_cells(self) -> None:
+        """Mesh menu: one grouped repair of every open critical region."""
+        self._show_mesh_viewer()
+        if not self.mesh_viewer.critical_count():
+            self._log("Critical cells: no marks yet - build the mesh first")
+            return
+        done = self.mesh_viewer.repair_all_open_cells()
+        if done is None:
+            self._log(
+                "Critical cells: nothing repairable - every open region is "
+                "bounded by authored coordinates (accept it instead)"
+            )
+        elif done:
+            self._log(f"Critical cells: grouped repair applied to {done} region(s)")
+        else:
+            self._log("Critical cells: grouped repair cancelled - grid unchanged")
 
     def _worst_open_critical(self):
         """The worst open finding (the Mesh menu has no cursor to aim with)."""
@@ -3126,8 +3213,10 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             self._log(f"Delete mesh: clearing the viewer failed: {e}")
         work = self._project_work_dir()
-        for name in ("csx.xml", "mesh_preview.png"):
-            p = work / name
+        # the preview PNG is written to the scratch dir; older builds left it in the
+        # project folder, so clear both
+        for p in (work / "csx.xml", work / "mesh_preview.png",
+                  self.settings.scratch_path() / "mesh_preview.png"):
             try:
                 if p.exists():
                     p.unlink()
@@ -3138,7 +3227,20 @@ class MainWindow(QMainWindow):
         self._last_csx = None
         self._last_fdtd = None
         self._mesh_deleted = True
+        self._set_mesh_cell_count(None)
         self._log("Mesh deleted. Click 'Build Mesh' to recreate it.")
+
+    def _set_mesh_cell_count(self, timing) -> None:
+        """Show the cell count of the last mesh build in the status bar."""
+        from app.meshing.timing import cell_count_text, cell_count_tooltip
+
+        label = getattr(self, "lbl_mesh_cells", None)
+        if label is None:
+            return
+        text = cell_count_text(timing)
+        label.setText(text)
+        label.setToolTip(cell_count_tooltip(timing))
+        label.setVisible(bool(text))
 
     def _on_prepare_scene(self) -> None:
         """Show geometry + domain box + NF2FF box WITHOUT building a mesh.
@@ -3166,6 +3268,7 @@ class MainWindow(QMainWindow):
             return
         self._last_csx = result.csx
         self._last_fdtd = result.fdtd
+        self._set_mesh_cell_count(None)  # scene only: no mesh yet
         try:
             self.mesh_viewer.set_project_context(
                 project=self.project,
@@ -3176,6 +3279,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_auto_grid(result.auto_mesh_lines)
             self.mesh_viewer.set_csx(result.csx)
             self._mesh_sig = self._mesh_signature()
+            self._grid_sig = self._grid_params_signature()
             self._mesh_deleted = False
             self._sync_scene_info()
             self._set_mesh_report("\n".join(result.lines))
@@ -3388,6 +3492,8 @@ class MainWindow(QMainWindow):
             return  # no active session (e.g. late/duplicate poll)
         elapsed = time.monotonic() - t0
         self._run_t0 = None
+        self._early_sparams_run = None
+        self._stop_postproc_status()
         if note:
             self._log(note)
         self._log(format_run_end(elapsed))
@@ -3407,6 +3513,7 @@ class MainWindow(QMainWindow):
             self._allow_auto_results = auto_results
             self._allow_auto_nf2ff = auto_nf2ff
         self._reset_engine_progress()
+        self._set_mesh_cell_count(None)  # the old mesh's cells no longer apply
         self.status.clearMessage()
         self.status.showMessage("Ready")
 
@@ -3434,6 +3541,7 @@ class MainWindow(QMainWindow):
         self.lbl_runtime.setVisible(False)
         self.lbl_eta.setText("")
         self.lbl_eta.setVisible(False)
+        self._stop_postproc_status()
 
     def _style_engine_progress(self, failed: bool) -> None:
         """Red fill = the run stopped without reaching the energy criterion."""
@@ -3498,6 +3606,104 @@ class MainWindow(QMainWindow):
             if self._engine_progress.feed(line):
                 self._show_engine_progress()
 
+    # ----- post-processing indicator --------------------------------------
+    #: (marker in the run script's output, status-bar text) in script order.
+    _POSTPROC_STAGES: tuple[tuple[str, str], ...] = (
+        ("post-processing started", "Post-processing results…"),
+        ("[1/3] s-parameters", "Post-processing 1/3: S-parameters (.s1p)…"),
+        ("[2/3] field slices", "Post-processing 2/3: field slices…"),
+        ("[3/3] nf2ff: transforming", "Post-processing 3/3: NF2FF 3D pattern…"),
+    )
+
+    def _feed_postproc_status(self, msg: str) -> None:
+        """Track the run script's post-processing steps in the status bar.
+
+        Between "FDTD.Run complete" and the process exit the window has
+        nothing new to show (results load at exit), which looked like a hang.
+        """
+        low = msg.lower()
+        if "[exit code" in low:
+            self._stop_postproc_status()
+            return
+        for marker, text in self._POSTPROC_STAGES:
+            if marker not in low:
+                continue
+            first = self._postproc_stage is None
+            self._postproc_stage = text
+            if first:
+                self._postproc_t0 = time.monotonic()
+                self._postproc_timer.start()
+                # The solver ETA no longer means anything.
+                self.lbl_eta.setVisible(False)
+                self._log(
+                    "Solver finished - now post-processing its output: "
+                    "S-parameters (.s1p), field slices and, if enabled, the "
+                    "NF2FF 3D antenna pattern. S-parameters are shown as "
+                    "soon as the .s1p is written; the Antenna Pattern tab "
+                    "is updated when NF2FF is done."
+                )
+            if marker.startswith("[3/3]"):
+                self._log(
+                    "NF2FF far-field transform running - this is the slowest "
+                    "step and can take several minutes. The 3D pattern "
+                    "appears in the Antenna Pattern tab when it finishes."
+                )
+            self._show_postproc_status()
+            break
+
+    def _load_early_sparams(self, msg: str) -> None:
+        """Show the run's .s1p the moment the script writes it.
+
+        Only for a single Run (``_early_sparams_run`` is set in ``_on_run``):
+        Run All Ports / sweeps write partial per-step files that are merged
+        later.  The exit handler still reloads and validates the result.
+        """
+        ctx = getattr(self, "_early_sparams_run", None)
+        if ctx is None:
+            return
+        work, run_started = ctx
+        low = msg.lower()
+        raw = msg[low.index("wrote touchstone:") + len("wrote touchstone:"):]
+        path = Path(raw.strip().splitlines()[0].strip().strip("'\""))
+        try:
+            fresh = path.stat().st_mtime >= run_started - 2.0
+            inside = path.resolve().is_relative_to(work.resolve())
+        except (OSError, ValueError):
+            return
+        if not (fresh and inside):
+            return
+        self._early_sparams_run = None  # the script logs the line twice
+        self.sparam_viewer.set_work_dir(work)
+        if not self.sparam_viewer.load_path(path, show_error=False):
+            self._log(
+                f"Could not show S-params yet: {self.sparam_viewer.last_load_error}"
+            )
+            return
+        if self.sparam_tab_index >= 0:
+            self.sparam_tabs.setCurrentIndex(self.sparam_tab_index)
+        self._log(
+            f"S-parameters shown in the S-Params tab ({path.name}); "
+            "post-processing continues - the 3D antenna pattern follows "
+            "when NF2FF is done."
+        )
+
+    def _show_postproc_status(self) -> None:
+        if self._postproc_stage is None:
+            return
+        text = self._postproc_stage
+        if self._postproc_t0 is not None:
+            secs = int(time.monotonic() - self._postproc_t0)
+            text = f"{text}  ({secs // 60}m {secs % 60:02d}s)" if secs >= 60 else f"{text}  ({secs}s)"
+        self.lbl_postproc.setText(text)
+        self.lbl_postproc.setVisible(True)
+
+    def _stop_postproc_status(self) -> None:
+        self._postproc_stage = None
+        self._postproc_t0 = None
+        self._postproc_timer.stop()
+        self.lbl_postproc.setText("")
+        self.lbl_postproc.setVisible(False)
+
     def _append_log_on_gui(self, msg: str) -> None:
         try:
             raw_msg = msg
@@ -3526,7 +3732,10 @@ class MainWindow(QMainWindow):
                 raw_msg.splitlines()[-1] if raw_msg else ""
             )
             self._feed_engine_progress(raw_msg)
+            self._feed_postproc_status(raw_msg)
             low = raw_msg.lower()
+            if "wrote touchstone:" in low:
+                self._load_early_sparams(raw_msg)
             # Refresh only AFTER export messages (not "simulation finished" — too early).
             if (
                 "wrote touchstone" in low
@@ -4133,7 +4342,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save simulator log",
-            str(self.settings.work_path() / "simulator_log.txt"),
+            str(self.settings.scratch_path() / "simulator_log.txt"),
             "Text (*.txt);;All (*.*)",
         )
         if not path:
@@ -4146,7 +4355,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save complete simulator log",
-            str(self.settings.work_path() / "simulator_log_full.txt"),
+            str(self.settings.scratch_path() / "simulator_log_full.txt"),
             "Text (*.txt);;All (*.*)",
         )
         if not path:
@@ -4983,7 +5192,12 @@ class MainWindow(QMainWindow):
             return False
         manifest = self._read_run_manifest(run)
         project_dir = self._project_work_dir()
-        label = f"{project_dir.name} / {run.name}"
+        try:
+            from app.postproc.result_identity import identity_label
+
+            label = identity_label(ref_path)
+        except Exception:  # noqa: BLE001
+            label = f"{project_dir.name} / {run.name}"
         meta = {
             "kind": "run",
             "run_id": run.name,
@@ -5373,6 +5587,7 @@ class MainWindow(QMainWindow):
         if dlg.panel.patch_group_visible:
             self.sim_params.patch_params = dict(dlg.panel.patch_params)
         self._on_sim_params_changed()
+        self._check_mesh_outdated_after_apply("Simulation Parameters")
         self._log(
             "Simulation parameters applied: "
             f"end_criteria={self.project.sim.end_criteria:g}, "
@@ -5439,6 +5654,7 @@ class MainWindow(QMainWindow):
             f"start={m.start_frequency:.6g}, stop={m.stop_frequency:.6g}, "
             f"target={(m.target_frequency or 0.0):.6g}"
         )
+        self._check_mesh_outdated_after_apply("Mesh Parameters")
         self._refresh_run_script_if_generated()
 
     def _refresh_run_script_if_generated(self) -> None:
@@ -6618,6 +6834,7 @@ class MainWindow(QMainWindow):
                 )
                 self.mesh_viewer.set_csx(csx)
                 self._mesh_sig = self._mesh_signature()
+                self._grid_sig = self._grid_params_signature()
                 self._log(f"Mesh Viewer: loaded recorded mesh {xml}")
                 return True
             except Exception as e:  # noqa: BLE001
@@ -6652,6 +6869,53 @@ class MainWindow(QMainWindow):
         }
         blob = _json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _grid_params_signature(self) -> str:
+        """Hash of the parameter-dialog settings that shape the grid/domain.
+
+        Frequencies, mesh preset, boundary, PML, air margin, symmetry and the
+        antenna-mode knobs: exactly what Simulation/Mesh Parameters -> Apply
+        can change without touching geometry.  Recorded at every build, so an
+        Apply that changes it can mark the drawn grid as outdated.
+        """
+        import hashlib
+        import json as _json
+        from dataclasses import asdict
+
+        sim = self.project.sim
+        payload = {
+            "mesh": asdict(self.project.mesh),
+            "boundary": asdict(self.project.boundary),
+            "antenna": [
+                bool(getattr(sim, "antenna_mode", False)),
+                getattr(sim, "antenna_pml_lambda", None),
+                getattr(sim, "antenna_cells_per_wavelength", None),
+            ],
+        }
+        blob = _json.dumps(payload, sort_keys=True, default=str)
+        return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+    def _check_mesh_outdated_after_apply(self, source: str) -> None:
+        """After a parameter Apply: flag the drawn grid if it no longer fits."""
+        viewer = getattr(self, "mesh_viewer", None)
+        if viewer is None or getattr(viewer, "_csx", None) is None:
+            return
+        built = getattr(self, "_grid_sig", None)
+        try:
+            now = self._grid_params_signature()
+        except Exception:  # noqa: BLE001 — a hint must never break Apply
+            return
+        if built is None or built == now:
+            if built == now and hasattr(viewer, "set_mesh_outdated"):
+                viewer.set_mesh_outdated("")
+            return
+        if hasattr(viewer, "set_mesh_outdated"):
+            viewer.set_mesh_outdated(source)
+        self._log(
+            f"{source} changed the domain/mesh settings: the Mesh Viewer still "
+            "shows the grid of the last build (lines can lie outside the new "
+            "domain). Click Build Mesh before Fit NF2FF / Run."
+        )
 
     def _ensure_mesh_viewer_content(self, prefer_recorded: bool = True) -> None:
         """Show the last mesh when the Mesh Viewer is opened.
@@ -7079,8 +7343,10 @@ class MainWindow(QMainWindow):
         first free ``untitled*.fcsim.json`` instead.  Once the project has a
         real name/path, normal overwrite confirmation applies again.
         """
+        from app.models.project import project_file_stem
+
         work = self.settings.work_path()
-        name = str(self.project.name or "untitled").strip() or "untitled"
+        name = project_file_stem(str(self.project.name or "untitled")) or "untitled"
         if name.lower() == "untitled":
             candidate = work / "untitled.fcsim.json"
             if not candidate.exists():
@@ -7114,18 +7380,36 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        new_path = Path(path)
+        from app.models.project import normalized_project_path, project_file_stem
+
+        # "antenna.fcsim" typed in the dialog came back as
+        # "antenna.fcsim.fcsim.json": always <stem>.fcsim.json.
+        new_path = normalized_project_path(path)
+        if (
+            new_path != Path(path)
+            and new_path.exists()
+            and not (
+                self._current_file_path is not None
+                and self._same_path(new_path, self._current_file_path)
+            )
+        ):
+            # The dialog confirmed the name as typed, not this one.
+            answer = QMessageBox.question(
+                self,
+                "Save As",
+                f"'{new_path.name}' already exists. Replace it?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         if self._current_file_path is not None and self._same_path(
             new_path, self._current_file_path
         ):
             self._on_save()
             return
 
-        project_name = new_path.name
-        for suffix in (".fcsim.json", ".json"):
-            if project_name.endswith(suffix):
-                project_name = project_name[: -len(suffix)]
-                break
+        project_name = project_file_stem(new_path.name)
         new_root = new_path.parent / (project_name or "project")
         old_store = self._project_store()
         staged = self._staged_run_dir
@@ -7539,13 +7823,17 @@ class MainWindow(QMainWindow):
             self._suggest_kicad_ports(path, notify_empty=False)
 
     def _on_import_cst(self) -> None:
-        """Pick a CST export package folder, manifest.json or ZIP."""
+        """Pick a native .cst project, or a CST export package folder, manifest.json or ZIP."""
         box = QMessageBox(self)
-        box.setWindowTitle("CST Studio Paket importieren")
-        box.setText("CST-Exportpaket auswählen:")
+        box.setWindowTitle("Import CST Studio")
+        box.setText("Choose a CST project or export package:")
         box.setInformativeText(
-            "Erwartet wird ein Ordner oder ZIP mit manifest.json und einer "
-            "STL pro Solid. Das native .cst-Projekt wird nicht gelesen."
+            "A native .cst project (CST 2020 or later) is read directly; its "
+            "STEP geometry is tessellated with FreeCAD. Alternatively, a folder "
+            "or ZIP with manifest.json and one STL per solid."
+        )
+        cst_btn = box.addButton(
+            ".cst project\u2026", QMessageBox.ButtonRole.AcceptRole
         )
         file_btn = box.addButton(
             "ZIP / manifest.json\u2026", QMessageBox.ButtonRole.AcceptRole
@@ -7555,7 +7843,14 @@ class MainWindow(QMainWindow):
         box.exec()
         clicked = box.clickedButton()
         path = ""
-        if clicked is file_btn:
+        if clicked is cst_btn:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "CST project (.cst)",
+                str(self.settings.work_path()),
+                "CST project (*.cst);;All files (*)",
+            )
+        elif clicked is file_btn:
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "CST-Exportpaket (ZIP oder manifest.json)",
@@ -7583,9 +7878,19 @@ class MainWindow(QMainWindow):
 
         spec = getattr(self.project, "cst", None) or CstSpec()
         work_root = self.settings.work_path() / "imported"
+        native = Path(path).suffix.lower() == ".cst"
+        if native:
+            self._log(
+                f"CST: reading native project {Path(path).name} "
+                "(FreeCAD tessellates the STEP geometry)\u2026"
+            )
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.processEvents()
         try:
             inspection = inspect_cst_package(
-                path, work_dir=work_root / "cst_packages"
+                path,
+                work_dir=work_root / "cst_packages",
+                freecad_cmd=self.settings.freecad_cmd,
             )
         except Exception as exc:  # noqa: BLE001 - GUI must report, not crash
             QMessageBox.critical(
@@ -7593,6 +7898,9 @@ class MainWindow(QMainWindow):
             )
             self._log(f"CST import failed: {exc}")
             return
+        finally:
+            if native:
+                QApplication.restoreOverrideCursor()
         if not inspection.ok:
             message = "\n".join(inspection.warnings) or "Unbekannter Fehler"
             QMessageBox.warning(self, "CST-Import", message)
@@ -8833,13 +9141,24 @@ class MainWindow(QMainWindow):
 
     def _on_load_wr62(self) -> None:
         """Load the straight WR62 waveguide preset (E/H/J field dumps)."""
+        self._load_wr62_preset("rect_waveguide")
+
+    def _on_load_wr62_mode_ports(self) -> None:
+        """Load the WR62 preset with CST-style 2-D mode-solver ports."""
+        self._load_wr62_preset("waveguide")
+
+    def _load_wr62_preset(self, port_type: str) -> None:
         from app.csxcad_builder.primitives import wr62_waveguide_primitives
 
+        mode_ports = port_type == "waveguide"
         self._current_file_path = None
-        work = self.settings.work_path() / "wr62_waveguide"
+        folder = "wr62_waveguide_modeports" if mode_ports else "wr62_waveguide"
+        work = self.settings.work_path() / folder
         work.mkdir(parents=True, exist_ok=True)
 
-        project, prims = wr62_waveguide_primitives(f0=10.0e9, length=100.0, excite="in")
+        project, prims = wr62_waveguide_primitives(
+            f0=10.0e9, length=100.0, excite="in", port_type=port_type
+        )
         self.project = project
         self.primitives = prims
         self.project.primitives = list(prims)
@@ -8851,7 +9170,7 @@ class MainWindow(QMainWindow):
         self._refresh_ports()
         self._refresh_materials()
 
-        saved = project.save(work / "wr62_waveguide.fcsim.json")
+        saved = project.save(work / f"{folder}.fcsim.json")
         try:
             self.vtk_viewer.set_work_dir(work)
             self.vtk_viewer.set_geometry(prims, unit_m=1e-3)
@@ -8868,6 +9187,14 @@ class MainWindow(QMainWindow):
             "Run All Ports (Ctrl+Shift+R) completes the 2x2 S-matrix.",
             f"Project: {saved}",
         ]
+        if mode_ports:
+            lines[4] = (
+                "Two CST-style waveguide ports (2-D mode solver): each port face "
+                "covers the whole guide end, walls included; the solver finds the "
+                "opening and its modes. Build Mesh shows the port modes "
+                f"({work / 'port_modes'}); a run feeds TE10 from mode files "
+                "(openEMS 0.37). Run All Ports completes the 2x2 S-matrix."
+            )
         self.geom_info.setPlainText("\n".join(lines))
         self._update_window_title()
         self._log("WR62 waveguide preset loaded")
@@ -10235,6 +10562,23 @@ class MainWindow(QMainWindow):
         self.project.sim.nf2ff_enabled = True
         self.chk_nf2ff.setChecked(True)
         self._log(f"NF2FF fitted to geometry + air margin≈{margin:.3g}: {n.start} → {n.stop}")
+        from app.meshing.bounds import (
+            NF2FF_RECOMMENDED_CLEARANCE_LAMBDA,
+            nf2ff_air_margin_advice,
+        )
+
+        quarter = NF2FF_RECOMMENDED_CLEARANCE_LAMBDA * float(t.lambda_min_units)
+        if margin < quarter * (1.0 - 1e-6):
+            # The fit is capped by the PML rule (λ/4 + 2 cells kept to the
+            # PML): pressing Fit again gives the same box, so say what to
+            # enlarge instead of leaving the pre-run warning unexplained.
+            advice = nf2ff_air_margin_advice(self.project.mesh, self.project.sim, t)
+            self._log(
+                f"WARNING NF2FF: the box is only {margin:.4g} from the geometry "
+                f"(< lambda/4 = {quarter:.4g}) because the air margin leaves no "
+                f"more room before the PML; needed air margin ≈ "
+                f"{advice['air_margin']:.4g}. Fix: {advice['text']}."
+            )
         self._refresh_tree()
         self._update_viewer_nf2ff()
 
@@ -11345,7 +11689,7 @@ class MainWindow(QMainWindow):
             from app.meshing.preview import save_mesh_preview
 
             preview = save_mesh_preview(
-                result.csx, self.settings.work_path() / "mesh_preview.png", "Mesh cells"
+                result.csx, self.settings.scratch_path() / "mesh_preview.png", "Mesh cells"
             )
             lines.append(f"Preview: {preview}")
         except Exception as e:  # noqa: BLE001
@@ -11376,6 +11720,7 @@ class MainWindow(QMainWindow):
             self.mesh_viewer.set_csx(CSX, keep_view=True)
             self._mesh_sig = self._mesh_signature()
             self._viewer_geometry_sig = self._mesh_sig
+            self._grid_sig = self._grid_params_signature()
             self._sync_scene_info()
             if auto:
                 # The auto build runs in the background; if an object was
@@ -11415,6 +11760,7 @@ class MainWindow(QMainWindow):
         text = "\n".join(lines)
         self._set_mesh_report(text)
         self._last_mesh_timing = getattr(result, "timing", None)
+        self._set_mesh_cell_count(self._last_mesh_timing)
         self._last_coord_diag = getattr(result, "coord_diag", None)
         if self._last_mesh_timing is not None:
             from app.meshing.timing import summary_line
@@ -11785,6 +12131,9 @@ class MainWindow(QMainWindow):
         # loaded.  A failed run must not resurrect an old sparams/nf2ff file
         # from the reused project folder.
         run_started = time.time()
+        # Lets _append_log_on_gui show this run's .s1p as soon as the script
+        # writes it, instead of waiting for field slices / NF2FF to finish.
+        self._early_sparams_run = (Path(work), run_started)
         try:
             # _log is thread-safe (queue only) — do not pass Signal.emit
             self.runner.start(script, log_cb=self._log)
@@ -11808,6 +12157,7 @@ class MainWindow(QMainWindow):
                 if self.runner.is_running():
                     return
                 timer.stop()
+                self._early_sparams_run = None
                 exit_code = getattr(self.runner, "last_exit", None)
                 log_path = getattr(self.runner, "log_path", None)
                 self._run_step("openEMS finished — loading results")
@@ -14266,6 +14616,15 @@ class MainWindow(QMainWindow):
         form.addRow("Simulation Python", e_py)
         form.addRow("openEMS root", e_oe)
         form.addRow("Work dir", e_wd)
+        from app.paths import default_scratch_dir
+
+        e_sd = QLineEdit(getattr(self.settings, "scratch_dir", ""))
+        e_sd.setPlaceholderText(str(default_scratch_dir()))
+        e_sd.setToolTip(
+            "Folder for throwaway output: mesh preview PNG, AppCSXCAD view XML, "
+            "default location for saved logs.\nEmpty = the default shown, outside the work dir."
+        )
+        form.addRow("Scratch dir", e_sd)
         btn_check_env = QPushButton("Check simulation environment…")
         btn_check_env.setToolTip(
             "Import openEMS and CSXCAD with the selected Simulation Python and "
@@ -14300,7 +14659,9 @@ class MainWindow(QMainWindow):
         grp = QGroupBox("Port defaults")
         pform = QFL(grp)
         cmb_ptype = QComboBox()
-        cmb_ptype.addItems(["lumped", "msl", "rect_waveguide", "circ_waveguide"])
+        cmb_ptype.addItems(
+            ["lumped", "msl", "rect_waveguide", "circ_waveguide", "waveguide"]
+        )
         cmb_ptype.setCurrentText(
             str(getattr(self.settings, "default_port_type", "lumped") or "lumped")
         )
@@ -14455,6 +14816,11 @@ class MainWindow(QMainWindow):
         self.settings.simulation_python = e_py.text()
         self.settings.openems_root = e_oe.text()
         self.settings.work_dir = e_wd.text()
+        self.settings.scratch_dir = e_sd.text().strip()
+        try:
+            self.mesh_viewer.scratch_dir = self.settings.scratch_path()
+        except Exception as e:  # noqa: BLE001
+            self._log(f"Scratch dir: {e}")
         self.settings.default_port_type = cmb_ptype.currentText() or "lumped"
         self.settings.default_port_resistance = float(spn_pr.value())
         self.settings.default_port_excite = bool(chk_excite.isChecked())

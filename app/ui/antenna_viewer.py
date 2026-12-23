@@ -181,11 +181,25 @@ def find_latest_nf2ff_files(work_dir: Path) -> list[Path]:
     candidates += [d / "nf2ff.json" for d in sorted(root.glob("*/nf2ff"))]
     # legacy layout: <work>/<project>/simulation/nf2ff/nf2ff.json
     candidates += [d / "nf2ff" / "nf2ff.json" for d in sorted(root.glob("*/simulation"))]
+    # saved runs: <data>/runs/<run_id>/nf2ff/nf2ff.json
+    candidates += [d / "nf2ff.json" for d in sorted(root.glob("runs/*/nf2ff"))]
+    candidates += [d / "nf2ff.json" for d in sorted(root.glob("*/runs/*/nf2ff"))]
     for p in candidates:
         if p.exists():
             out.append(p)
     out.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return out
+
+
+def _result_labels(paths: list[Path]) -> tuple[list, list[str]]:
+    """Identity (project / run / date) and list label of NF2FF result files."""
+    try:
+        from app.postproc.result_identity import identity_labels, result_identity
+
+        idents = [result_identity(p) for p in paths]
+        return idents, identity_labels(idents)
+    except Exception:  # noqa: BLE001 - a label must never break the viewer
+        return [None] * len(paths), [""] * len(paths)
 
 
 class AntennaGraphWindow(QMainWindow):
@@ -1502,6 +1516,15 @@ class AntennaPatternViewer(QWidget):
             return secondary
         return primary
 
+    def _field_fallback_note(self, field: str) -> str:
+        """Title suffix when the 3D plot shows another field than selected."""
+        wanted = "D_dBi" if self.cmb_3d_field.currentText() == "Dmax" else "gain_dBi"
+        if field == wanted:
+            return ""
+        if wanted == "gain_dBi":
+            return " · Gain hidden (efficiency > 1.05), showing Dmax"
+        return " · Dmax unavailable, showing Gain"
+
     def _dbi_window(self) -> tuple[float, float]:
         """Absolute dBi window: slider min .. pattern max of the selected field."""
         lo = self.slider_dbi_min.value() / 10.0
@@ -1892,9 +1915,10 @@ class AntennaPatternViewer(QWidget):
             -1,
         )
         if row < 0:
-            item = QListWidgetItem(Path(path).name)
+            idents, shown_labels = _result_labels([Path(path)])
+            item = QListWidgetItem(shown_labels[0] or Path(path).name)
             item.setData(Qt.ItemDataRole.UserRole, target)
-            item.setToolTip(target)
+            item.setToolTip(idents[0].tooltip() if idents[0] else target)
             self.file_list.insertItem(0, item)
             row = 0
         self.file_list.setCurrentRow(row)
@@ -1915,14 +1939,19 @@ class AntennaPatternViewer(QWidget):
         self.file_list.clear()
         row = -1
         if self.work_dir:
-            for i, p in enumerate(find_latest_nf2ff_files(self.work_dir)):
-                try:
-                    shown = str(p.relative_to(self.work_dir))
-                except ValueError:
-                    shown = p.name
+            found = find_latest_nf2ff_files(self.work_dir)
+            idents, shown_labels = _result_labels(found)
+            for i, p in enumerate(found):
+                if shown_labels[i]:
+                    shown = shown_labels[i]
+                else:
+                    try:
+                        shown = str(p.relative_to(self.work_dir))
+                    except ValueError:
+                        shown = p.name
                 item = QListWidgetItem(shown)
                 item.setData(Qt.ItemDataRole.UserRole, str(p))
-                item.setToolTip(str(p))
+                item.setToolTip(idents[i].tooltip() if idents[i] else str(p))
                 self.file_list.addItem(item)
                 if current and str(p) == current and row < 0:
                     row = i
@@ -2036,7 +2065,8 @@ class AntennaPatternViewer(QWidget):
         prad = self.data.get("Prad")
         dmax = self.data.get("Dmax_dBi")
         eff = self.data.get("efficiency")
-        parts = [f"file: {path.name}"]
+        _ids, _labels = _result_labels([Path(path)])
+        parts = [f"result: {_labels[0]}" if _labels[0] else f"file: {path.name}"]
         if prad is not None and np.asarray(prad).size:
             parts.append(f"Prad={float(np.asarray(prad).reshape(-1)[0]):.4g} W*s^2")
         if dmax is not None and np.asarray(dmax).size:
@@ -2055,6 +2085,7 @@ class AntennaPatternViewer(QWidget):
         ):
             parts.append("gain hidden (eta > 1.05) - showing directivity")
         self.lbl_info.setText("  ".join(parts))
+        self.lbl_info.setToolTip(_ids[0].tooltip() if _ids[0] else str(path))
         self._update_details()
         self._init_dbi_sliders()
         self._redraw()
@@ -3299,6 +3330,7 @@ class AntennaPatternViewer(QWidget):
 
         freq_txt = str(self.cmb_freq.currentText()).strip()
         title = f"{field_name} · {freq_txt} · max {data_max:.1f} dBi"
+        title += self._field_fallback_note(field)
         if mode != "db":
             title += f" · r={self.cmb_radius.currentText()}"
         ax.set_title(title, fontsize=9.5, pad=4, color="#20242a")
@@ -3391,6 +3423,12 @@ class AntennaPatternViewer(QWidget):
             window = self.vtk_iren.GetRenderWindow()
             window.SetMultiSamples(0)
             window.AddRenderer(self.vtk_renderer)
+            # Drag-to-rotate: VTK's default style switch starts in joystick
+            # mode (holding the button keeps the pattern spinning).  Wheel,
+            # +/- and the right button are handled in eventFilter.
+            self.vtk_iren.SetInteractorStyle(
+                vtk.vtkInteractorStyleTrackballCamera()
+            )
             self.vtk_iren.Initialize()
             self.vtk_iren.AddObserver(
                 "EndInteractionEvent", self._on_vtk_interaction
@@ -3993,7 +4031,8 @@ class AntennaPatternViewer(QWidget):
         bar.GetLabelTextProperty().SetFontSize(10)
         bar.SetPosition(0.86, 0.10)
         bar.SetPosition2(0.12, 0.72)
-        renderer.AddActor2D(bar)
+        # AddActor2D was removed in VTK 9.7; AddViewProp works in every version.
+        renderer.AddViewProp(bar)
         self.vtk_scalar_bar = bar
 
         # Create the orientation marker once per VTK instance.  A new
@@ -4025,6 +4064,7 @@ class AntennaPatternViewer(QWidget):
         field_name = "Dmax" if field == "D_dBi" else "Gain"
         freq_txt = str(self.cmb_freq.currentText()).strip()
         title = f"{field_name} · {freq_txt} · max {data_max:.1f} dBi"
+        title += self._field_fallback_note(field)
         if mode != "db":
             title += f" · r={self.cmb_radius.currentText()}"
         self.vtk_title.setText(title)

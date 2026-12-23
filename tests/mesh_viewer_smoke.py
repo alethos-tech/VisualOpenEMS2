@@ -723,6 +723,20 @@ def main() -> int:
         # --- viewer must flag the primitive that pokes out of the domain ---
         names = viewer._outside_names(iter_primitive_infos(CSX), get_sim_area(CSX))
         assert "out_of_domain#0" in names, f"viewer missed outside prim: {names}"
+
+        # --- an Apply after the build marks the old grid as outdated ---
+        viewer.set_mesh_outdated("Simulation Parameters")
+        assert viewer.mesh_outdated
+        assert "OUTDATED" in viewer.info_text()
+        for i in range(viewer.cmb_view.count()):
+            if viewer.cmb_view.itemText(i) == "XY slice":
+                viewer.cmb_view.setCurrentIndex(i)
+                break
+        title = viewer.fig_slice.axes[0].get_title()
+        assert "MESH OUTDATED" in title, title
+        viewer.set_mesh_outdated("")
+        assert not viewer.mesh_outdated
+        print("  outdated-mesh mark in title/info: OK")
         for i in range(viewer.cmb_view.count()):
             if viewer.cmb_view.itemText(i) == "Overview":
                 viewer.cmb_view.setCurrentIndex(i)

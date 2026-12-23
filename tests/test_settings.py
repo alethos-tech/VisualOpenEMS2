@@ -307,3 +307,26 @@ def test_log_word_wrap_default_and_roundtrip(tmp_path):
     legacy = tmp_path / "legacy.json"
     legacy.write_text('{"work_dir": "x"}', encoding="utf-8")
     assert AppSettings.load(legacy).log_word_wrap is False
+
+
+def test_scratch_dir_defaults_outside_work_dir(tmp_path, monkeypatch):
+    # generated throwaway files (mesh preview, AppCSXCAD XML) must not land in the work dir
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    s = AppSettings()
+    s.work_dir = str(tmp_path / "work")
+    assert s.scratch_dir == ""
+    p = s.scratch_path()
+    assert p == tmp_path / "local" / "VisualOpenEMS" / "scratch"
+    assert p.is_dir()
+    assert s.work_path() not in p.parents and p != s.work_path()
+
+
+def test_scratch_dir_override_and_roundtrip(tmp_path):
+    path = tmp_path / "gui_settings.json"
+    s = AppSettings()
+    s.scratch_dir = str(tmp_path / "my_scratch")
+    s.save(path)
+    loaded = AppSettings.load(path)
+    assert loaded.scratch_dir == str(tmp_path / "my_scratch")
+    assert loaded.scratch_path() == tmp_path / "my_scratch"
+    assert (tmp_path / "my_scratch").is_dir()

@@ -52,17 +52,30 @@ def cap_max_cell_size(CSX, mesh: MeshSpec, targets: MeshTargets) -> None:
     easyMesh sizes the AIR cells from ``target_frequency`` and then expands the
     PML region (``PML_8``) by ~1.27x, which can push the absorbing-region cells
     just past ``lambda(f_max)/10``; the mesh validator then aborts the whole run.
-    Splitting the oversized cells (``SmoothMeshLines``) keeps the mesh valid
-    without touching the preset's characteristic air cellsize.
+    Only the oversized cells are split, and the grading next to them restored
+    (lines are only added); float-noise duplicate lines are merged.  CSXCAD's ``SmoothMeshLines`` is not used: once one
+    cell is too large it re-smooths the whole axis and halves every cell that
+    sits at the max size, i.e. it doubles the air grid.
     """
+    import numpy as np
+
+    from app.meshing.stl_planes import dedupe_lines, enforce_grading, split_oversized
+
     grid = CSX.GetGrid()
     max_cell = float(targets.max_cell_units)
-    # CSXCAD needs ratio > 1 (1.0 raises with an empty message -> the oversized
-    # PML cell would stay and the validator aborts the run with cell_too_large).
     ratio = float(mesh.effective_max_grading_ratio())
-    for axis in "xyz":
+    for i, axis in enumerate("xyz"):
         try:
-            grid.SmoothMeshLines(axis, max_cell, ratio)
+            raw = np.asarray(grid.GetLines(i), dtype=float)
+            lines = dedupe_lines(raw)  # SmoothMeshLines used to merge these
+            if lines.size < 2:
+                continue
+            new = split_oversized(lines, max_cell, ratio)
+            if new.size != lines.size:
+                new = enforce_grading(new, ratio, max_cell)
+            elif lines.size == raw.size:
+                continue
+            grid.SetLines(i, new)
         except Exception as e:  # noqa: BLE001 — never fail a run on the cap
             print(f"  max-cell cap ({max_cell:.4g}) skipped on {axis}: {e!r}")
 
@@ -98,6 +111,43 @@ def easy_mesh_setup(mesh: MeshSpec, boundary: BoundarySpec, targets: MeshTargets
     return setup
 
 
+def _apply_symmetry(CSX, boundary: BoundarySpec, ports, setup: dict) -> None:
+    """Check and apply the symmetry planes (see app.meshing.symmetry)."""
+    from app.meshing import symmetry as sym
+
+    if not sym.planes(boundary):
+        return
+    print(f"  symmetry planes: {sym.describe(boundary)}")
+    try:
+        import numpy as _np
+
+        from app.simulation.wg_modes import csx_lookup
+
+        _g = CSX.GetGrid()
+        _lines = {ax: _np.asarray(_g.GetLines(i), dtype=float) for i, ax in enumerate("xyz")}
+        check = sym.check_geometry(csx_lookup(CSX), _lines, boundary)
+        for ax, n in check.sampled.items():
+            print(
+                f"  symmetry check {ax}: {check.mismatched.get(ax, 0)}/{n} sample "
+                "points differ from their mirror image"
+            )
+        warnings_ = list(check.warnings)
+    except Exception as e:  # noqa: BLE001 - the check must not block a build
+        print(f"  symmetry geometry check skipped: {e}")
+        warnings_ = []
+    warnings_ += sym.check_ports(ports or [], boundary)
+    for w in warnings_:
+        print(f"  WARNING symmetry: {w}")
+    # a plane outside the domain raises: better a clear error than a wall
+    # boundary on an uncut domain
+    report = sym.cut_grid(CSX, boundary)
+    setup["symmetry"] = {
+        "planes": report,
+        "fraction": sym.power_fraction(boundary),
+        "warnings": warnings_,
+    }
+
+
 def generate_mesh(
     CSX,
     mesh: MeshSpec,
@@ -107,6 +157,7 @@ def generate_mesh(
     properties_mesh_setup: dict | None = None,
     ports: list | None = None,
     protected: dict | None = None,
+    stl_planes: dict | None = None,
 ):
     """Generate mesh via easyMesh (cartesian) or the polar mesher (cylindrical).
 
@@ -119,6 +170,10 @@ def generate_mesh(
     ``protected`` maps axis -> authored coordinates (primitives/ports/dumps/
     NF2FF); the repair pass never removes such a line. ``None`` protects only
     the domain edges and the manual lines.
+
+    ``stl_planes`` (from :func:`app.meshing.stl_planes.stl_plane_setup`) puts
+    the flat faces of imported STEP/STL solids on the grid right after
+    easyMesh, which only sees their bounding box.
     """
     setup = easy_mesh_setup(mesh, boundary, targets)
 
@@ -129,6 +184,7 @@ def generate_mesh(
         # the authored grid verbatim.
         _apply_manual_only_grid(CSX, mesh)
         setup["manual_only"] = True
+        _apply_symmetry(CSX, boundary, ports, setup)
         return setup
 
     if getattr(mesh, "coord_system", "cartesian") == "cylindrical":
@@ -142,6 +198,13 @@ def generate_mesh(
             print(
                 "  min-cell enforcement: not available for the cylindrical "
                 "mesher (skipped; the polar grid is built from r/alpha/z)"
+            )
+        from app.meshing.symmetry import planes as _sym_planes
+
+        if _sym_planes(boundary):
+            print(
+                "  WARNING symmetry: not available for the cylindrical mesher "
+                "(ignored; the full structure is simulated)"
             )
         polar_report = generate_polar_mesh(
             CSX,
@@ -175,6 +238,30 @@ def generate_mesh(
         primitives_mesh_setup if primitives_mesh_setup is not None else {},
         properties_mesh_setup if properties_mesh_setup is not None else {},
     )
+
+    # Imported solids: easyMesh meshes only their bounding box, so steps,
+    # slots and corrugations would fall inside cells.  Put every flat face on
+    # the grid before the refinement/repair passes below see it.
+    if stl_planes:
+        try:
+            from app.meshing.stl_planes import apply_stl_face_planes
+
+            stats = apply_stl_face_planes(
+                CSX,
+                stl_planes.get("planes"),
+                mesh,
+                targets,
+                protected=stl_planes.get("protected"),
+                max_res=setup.get("max_cellsize"),
+            )
+            if stats:
+                print(
+                    "  imported-solid face planes on the grid: "
+                    + ", ".join(f"{k} +{v}" for k, v in sorted(stats.items()))
+                )
+            setup["stl_face_planes"] = stats
+        except Exception as e:  # noqa: BLE001 — never fail a run on this pass
+            print(f"  imported-solid face planes skipped: {e}")
 
     def _align_ports() -> None:
         """Re-assert the port box coordinates on the grid (see port_align)."""
@@ -299,6 +386,97 @@ def generate_mesh(
         ]
     except Exception as e:  # noqa: BLE001 — never fail a run on a repair
         print(f"  mesh repair skipped: {e}")
+    # The repair may have thinned the graded lines around imported-solid face
+    # planes; restore the grading on those axes (adds lines only).
+    if setup.get("stl_face_planes"):
+        try:
+            from app.meshing.stl_planes import regrade_axes
+
+            regraded = regrade_axes(
+                CSX,
+                setup["stl_face_planes"],
+                mesh,
+                targets,
+                max_res=setup.get("max_cellsize"),
+            )
+            if regraded:
+                print(
+                    "  imported-solid planes re-graded: "
+                    + ", ".join(f"{k} +{v}" for k, v in sorted(regraded.items()))
+                    + " line(s)"
+                )
+        except Exception as e:  # noqa: BLE001 — never fail a run on grading
+            print(f"  imported-solid re-grading skipped: {e}")
+    # Symmetry planes: check the geometry and ports against their mirror image
+    # on the full grid, then cut the domain at the planes. After the repairs
+    # (they work on the full grid, as the preview shows it) and before the
+    # face-plane check (which must see the grid openEMS will use).
+    _apply_symmetry(CSX, boundary, ports, setup)
+    # Final grading pass on the grid openEMS will use: re-space the automatic
+    # lines between two fixed lines where the passes above left a jump above
+    # the grading ratio (never a smaller cell, never a moved fixed line).
+    if protected is not None:
+        try:
+            from app.meshing.grading import apply_final_grading
+
+            _fixed = {ax: list((protected or {}).get(ax) or []) for ax in "xyz"}
+            _manual_all = getattr(mesh, "manual_mesh_lines", None)
+            if isinstance(_manual_all, dict):
+                for _axis in "xyz":
+                    for _v in _manual_all.get(_axis) or []:
+                        try:
+                            _fixed[_axis].append(float(_v))
+                        except (TypeError, ValueError):
+                            continue
+            # off-grid edges to keep: everything but imported-solid vertices
+            # (and NF2FF/dump boxes) - the face-plane setup lists exactly those
+            _edges = None
+            if stl_planes and isinstance(stl_planes.get("protected"), dict):
+                _edges = {
+                    ax: list(stl_planes["protected"].get(ax) or []) for ax in "xyz"
+                }
+            graded = apply_final_grading(CSX, mesh, targets, _fixed, _edges)
+            if graded:
+                print(
+                    "  final grading: "
+                    + ", ".join(f"{k} {v} interval(s)" for k, v in sorted(graded.items()))
+                    + " re-spaced"
+                )
+            setup["final_grading"] = graded
+        except Exception as e:  # noqa: BLE001 — never fail a run on grading
+            print(f"  final grading skipped: {e}")
+    # A grid line exactly on a flat face of a solid with an opening (a guide
+    # through a plate): CSXCAD may classify the opening on that plane as metal,
+    # an invisible PEC sheet across the guide. Detected by sampling; the line is
+    # moved 1e-3 of a cell off the face (see app.meshing.face_plane_sheets).
+    # Runs in the preview and in the solver script alike.
+    try:
+        from app.meshing.face_plane_sheets import fix_face_plane_sheets
+
+        try:
+            _sheet_max_cell = float(setup.get("max_cellsize") or 0.0) or None
+        except (TypeError, ValueError):
+            _sheet_max_cell = None
+        _sheets = fix_face_plane_sheets(
+            CSX,
+            unit=str(getattr(mesh, "drawing_unit", "mm") or "mm"),
+            max_cell=_sheet_max_cell,
+        )
+        setup["face_plane_sheets"] = [
+            {
+                "axis": "xyz"[s.axis],
+                "value": s.value,
+                "solids": list(s.names),
+                "phantom_points": s.phantom,
+                "sampled_points": s.sampled,
+                "action": s.action or "left",
+                "reason": s.reason,
+                "new_value": s.new_value,
+            }
+            for s in _sheets.sheets
+        ]
+    except Exception as e:  # noqa: BLE001 — never fail a run on the check
+        print(f"  face-plane sheet check skipped: {e}")
     # Manual edits may have removed a line a port needs — the run would abort in
     # the validator, so re-assert the port coordinates one last time.
     _align_ports()

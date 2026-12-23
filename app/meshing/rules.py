@@ -31,6 +31,8 @@ class MeshTargets:
 
 
 def compute_targets(mesh: MeshSpec, eps_max: float = 1.0) -> MeshTargets:
+    # lambda_min/N and max/N cell-size goals -> drawing-unit lengths
+    mesh = mesh.resolved_cell_goals()
     f_max = max(mesh.start_frequency, mesh.stop_frequency)
     if mesh.target_frequency:
         # target_frequency overrides wavelength reference for mesh sizing

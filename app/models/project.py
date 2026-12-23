@@ -35,6 +35,31 @@ DumpType = Literal[
 UNIT_TO_METERS = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6}
 
 
+def project_file_stem(name: str | Path) -> str:
+    """Project name without any ``.fcsim`` / ``.json`` suffix.
+
+    The Save dialog shows ``antenna.fcsim.json`` as ``antenna.fcsim`` when
+    Windows hides known extensions; a name typed that way came back as
+    ``antenna.fcsim.fcsim.json``.  Every trailing ``.json`` / ``.fcsim``
+    (any case, repeated) is removed.
+    """
+    text = Path(str(name)).name.strip()
+    while True:
+        low = text.lower()
+        for suffix in (".json", ".fcsim"):
+            if low.endswith(suffix) and len(text) > len(suffix):
+                text = text[: -len(suffix)].rstrip()
+                break
+        else:
+            return text
+
+
+def normalized_project_path(path: str | Path) -> Path:
+    """``<folder>/<stem>.fcsim.json`` for any name the user typed."""
+    path = Path(path)
+    return path.with_name(project_file_stem(path.name) + PROJECT_EXT)
+
+
 def mm_per_unit(unit: str) -> float:
     """Millimetres per drawing unit (``m``/``cm``/``mm``/``um``)."""
     try:
@@ -57,6 +82,25 @@ CELLS_PER_WAVELENGTH_BY_PRESET: dict[str, float] = {
     "very_high": 25.0,
     "extreme": 40.0,
 }
+
+#: Cell-size goals (CST-style "cells per wavelength" / "fraction of max cell").
+#: Each of the four MeshSpec cell sizes can be given as
+#:   "absolute"  - a length in drawing units (the classic field value),
+#:   "lambda"    - lambda_min / n, lambda_min = c0 / f_max (free space,
+#:                 f_max = highest of start/stop/target frequency),
+#:   "max_ratio" - (resolved max cell) / n; with an automatic max cell the
+#:                 openEMS lambda_min/10 cap is the base.
+#: MeshSpec.cell_goals stores {field: {"mode": ..., "n": ...}} for the fields
+#: that are not absolute; MeshSpec.resolved_cell_goals() turns them into
+#: numbers, and Project.effective_mesh() applies them for every consumer.
+CELL_GOAL_FIELDS: tuple[str, ...] = (
+    "max_cellsize",
+    "refined_cellsize",
+    "min_cellsize",
+    "min_cellsize_z",
+)
+CELL_GOAL_MODES: tuple[str, ...] = ("absolute", "lambda", "max_ratio")
+_C0 = 299792458.0
 
 
 @dataclass
@@ -280,8 +324,26 @@ class BoundarySpec:
         default_factory=lambda: ["auto", "auto", "auto", "auto", "auto", "auto"]
     )
 
+    # Symmetry planes (CST-style): per axis "none", "PEC" (electric wall: E is
+    # normal to the plane) or "PMC" (magnetic wall: E lies in the plane). Only
+    # the side at coordinate >= symmetry_plane[axis] is simulated and its lower
+    # face takes the wall kind (app.meshing.symmetry).
+    symmetry: dict[str, str] = field(
+        default_factory=lambda: {"x": "none", "y": "none", "z": "none"}
+    )
+    symmetry_plane: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+    def symmetry_kind(self, axis: str) -> str | None:
+        """``"PEC"``/``"PMC"`` when *axis* has a symmetry plane, else ``None``."""
+        kind = str((self.symmetry or {}).get(axis, "none") or "none").upper()
+        return kind if kind in ("PEC", "PMC") else None
+
     def as_openems_list(self) -> list[str]:
         kinds = [self.xmin, self.xmax, self.ymin, self.ymax, self.zmin, self.zmax]
+        for i, axis in enumerate("xyz"):
+            sym = self.symmetry_kind(axis)
+            if sym:
+                kinds[2 * i] = sym  # type: ignore[call-overload]
         out: list[str] = []
         for k in kinds:
             if k == "PML":
@@ -388,6 +450,11 @@ class MeshSpec:
     # High-level Mesh Parameters profile (UI checkmarks). None = old project;
     # the UI resolves it from the override fingerprint / antenna mode.
     mesh_profile: Literal["default", "antenna", "pcb"] | None = None
+    # Cell-size goals (see CELL_GOAL_FIELDS): e.g.
+    #   {"max_cellsize": {"mode": "lambda", "n": 20},
+    #    "min_cellsize": {"mode": "max_ratio", "n": 10}}
+    # Fields missing here are absolute (old projects load unchanged).
+    cell_goals: dict[str, dict[str, Any]] | None = None
 
     @property
     def is_cylindrical(self) -> bool:
@@ -395,6 +462,60 @@ class MeshSpec:
 
     def unit_to_meters(self) -> float:
         return UNIT_TO_METERS[self.drawing_unit]
+
+    def lambda_min_units(self) -> float:
+        """Free-space wavelength at f_max in drawing units (0 if no frequency)."""
+        f_max = max(
+            float(self.start_frequency or 0.0),
+            float(self.stop_frequency or 0.0),
+            float(self.target_frequency or 0.0),
+        )
+        if f_max <= 0.0:
+            return 0.0
+        return _C0 / f_max / self.unit_to_meters()
+
+    def cell_goal(self, name: str) -> tuple[str, float]:
+        """``(mode, n)`` of one cell-size field; ``("absolute", 0)`` if unset."""
+        goal = (self.cell_goals or {}).get(name) or {}
+        mode = str(goal.get("mode", "absolute") or "absolute")
+        try:
+            n = float(goal.get("n", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            n = 0.0
+        if mode not in CELL_GOAL_MODES or n != n or n <= 0.0:
+            return "absolute", 0.0
+        if name == "max_cellsize" and mode == "max_ratio":
+            return "absolute", 0.0  # max cannot be a fraction of itself
+        return mode, n
+
+    def resolved_cell_goals(self) -> "MeshSpec":
+        """Copy with every lambda/ratio goal turned into a drawing-unit length.
+
+        Returns ``self`` unchanged when no goal is set, so old projects keep
+        their exact behaviour.
+        """
+        active = {
+            name: self.cell_goal(name)
+            for name in CELL_GOAL_FIELDS
+            if self.cell_goal(name)[0] != "absolute"
+        }
+        if not active:
+            return self
+        lam = self.lambda_min_units()
+        if lam <= 0.0:
+            return self
+        out = copy.deepcopy(self)
+        mode, n = active.get("max_cellsize", ("absolute", 0.0))
+        if mode == "lambda":
+            out.max_cellsize = lam / n
+        base = out.max_cellsize or lam / 10.0  # openEMS hard cap when auto
+        for name in CELL_GOAL_FIELDS[1:]:
+            mode, n = active.get(name, ("absolute", 0.0))
+            if mode == "lambda":
+                setattr(out, name, lam / n)
+            elif mode == "max_ratio":
+                setattr(out, name, base / n)
+        return out
 
     def effective_max_grading_ratio(self) -> float:
         """``max_grading_ratio`` clamped to a workable range (1.05 .. 10).
@@ -466,9 +587,15 @@ class MeshSpec:
         return setup
 
 
+# New-project solver defaults. "0 = auto" builds the operator on all cores but
+# runs the openEMS FDTD engine on ONE thread, so the default is explicit.
+DEFAULT_NUM_THREADS = min(12, os.cpu_count() or 1)
+DEFAULT_END_CRITERIA = 1e-4  # -40 dB energy; -50 dB mostly added timesteps
+
+
 @dataclass
 class SimSpec:
-    end_criteria: float = 1e-5
+    end_criteria: float = DEFAULT_END_CRITERIA
     max_timesteps: int = 1_000_000
     max_time: float | None = None  # seconds; None => use end criteria
     # Pre-run advice: "ask" shows the warnings dialog, "abort" refuses the run,
@@ -477,7 +604,7 @@ class SimSpec:
     run_check_mode: str = "ask"
     nf2ff_enabled: bool = True
     field_dumps_enabled: bool = True
-    num_threads: int = 0  # 0 => all
+    num_threads: int = DEFAULT_NUM_THREADS  # 0 => openEMS auto (engine runs 1 thread)
     output_dir: str = ""  # relative to project work dir if empty
     # Antenna simulation mode (Simulation Parameters → "Antenna simulation"):
     # enforces >=15-20 cells/lambda (mesh preset), PML distance
@@ -1026,11 +1153,13 @@ class Project:
         frequency) so the whole band is resolved, and the air cell size is
         capped at ``wavelength(f_max) / density``. ``refined_cellsize`` is only
         tightened, never coarsened, so a finer per-feature refinement survives.
-        Returns ``self.mesh`` unchanged when the mode is off.
+        Returns ``self.mesh`` unchanged when the mode is off and no cell-size
+        goal (lambda_min/N, max/N) is set; goals are resolved first, so the
+        antenna cap can only tighten them.
         """
         import copy
 
-        m = self.mesh
+        m = self.mesh.resolved_cell_goals()
         if not getattr(self.sim, "antenna_mode", False):
             return m
         out = copy.deepcopy(m)
@@ -1158,8 +1287,8 @@ class Project:
 
     def save(self, path: Path | str) -> Path:
         path = Path(path)
-        if path.suffix == "":
-            path = path.with_name(path.name + PROJECT_EXT)
+        if path.suffix == "" or path.name.lower().endswith((".fcsim", ".fcsim.fcsim.json")):
+            path = normalized_project_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = self.to_dict()
         # The JSON is the anchor: store project-owned paths relative to its

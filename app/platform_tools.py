@@ -58,6 +58,16 @@ def freecad_cmd_candidates() -> list[Path]:
                 Path(r"C:\Program Files\FreeCAD\bin\FreeCADCmd.exe"),
             ]
         )
+        # Any other installed version (per-user installs land in
+        # %LOCALAPPDATA%\Programs), newest version name first.
+        roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
+                 Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
+        for root in roots:
+            if not str(root).strip() or not root.is_dir():
+                continue
+            for folder in sorted(root.glob("FreeCAD*"), reverse=True):
+                for exe in ("FreeCADCmd.exe", "freecadcmd.exe"):
+                    out.append(folder / "bin" / exe)
     elif IS_MAC:
         out.extend(
             [

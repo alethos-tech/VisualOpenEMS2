@@ -1,9 +1,9 @@
 """Pure tests for the NF2FF fit margin (app.meshing.bounds).
 
 Antenna mode places the NF2FF far-field box at a configurable multiple of
-λ(f_start), clamped inside the PML.  Generic/PCB runs use λ/2 at f_stop,
-also clamped to 80 % of the air margin so the surface stays out of the
-reactive near field without crossing the PML.
+λ(f_start), generic/PCB runs λ/2 at f_stop; both are held to the placement
+rule — at least λ/10 off the geometry and at least λ/4 (plus snap slack)
+inside the PML, at λ_min.
 """
 
 from __future__ import annotations
@@ -13,8 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.meshing.bounds import (
+    NF2FF_PML_SNAP_SLACK_CELLS,
     domain_air_margin_units,
     nf2ff_auto_fit,
+    nf2ff_clearance_limits_units,
+    nf2ff_pml_clearance_units,
+    nf2ff_required_air_margin_units,
     nf2ff_box_center,
     nf2ff_box_clearance_units,
     nf2ff_center_offset,
@@ -44,12 +48,16 @@ def _boundary():
     return SimpleNamespace(air_margin=["auto"] * 6)
 
 
-def test_pcb_run_uses_half_lambda_but_stays_inside_air_margin():
+def test_pcb_run_with_a_too_small_air_margin_keeps_lambda_over_10():
     sim = SimpleNamespace(antenna_mode=False)
-    margin = nf2ff_fit_margin_units(_mesh(), sim, _boundary(), _targets())
-    # lambda(2.95 GHz)/2 = 50.8 mm, but the automatic air margin is
-    # lambda/4 = 25.4 mm -> the 0.8x air cap (20.3 mm) wins.
-    assert margin == pytest.approx(20.32, abs=0.1)
+    targets = _targets()
+    margin = nf2ff_fit_margin_units(_mesh(), sim, _boundary(), targets)
+    # lambda(2.95 GHz)/2 = 50.8 mm is wanted, but the automatic air margin
+    # (lambda/4 = 25.4 mm) cannot hold lambda/10 off the geometry AND lambda/4
+    # off the PML: the geometry floor wins (10.16 mm) and the run check warns.
+    geo_min, _pml_min = nf2ff_clearance_limits_units(targets)
+    assert margin == pytest.approx(geo_min)
+    assert margin == pytest.approx(10.16, abs=0.05)
 
 
 def test_antenna_mode_scales_with_lambda_at_f_start():
@@ -61,8 +69,13 @@ def test_antenna_mode_scales_with_lambda_at_f_start():
     assert margin == pytest.approx(38.44, abs=0.2)
 
 
-def test_antenna_box_clamped_inside_pml():
-    # A huge NF2FF fraction is capped at 0.8x the (PML-distance) air margin.
+def _pml_slack(targets) -> float:
+    return NF2FF_PML_SNAP_SLACK_CELLS * targets.max_cell_units
+
+
+def test_antenna_box_keeps_lambda_over_4_from_the_pml():
+    # A huge NF2FF fraction is capped so the box stays lambda/4 (+ snap slack)
+    # inside the PML, not at the old 0.8x air margin (0.2x air to the PML).
     sim = SimpleNamespace(
         antenna_mode=True, antenna_pml_lambda=0.5, antenna_nf2ff_lambda=2.0
     )
@@ -70,18 +83,69 @@ def test_antenna_box_clamped_inside_pml():
     targets = _targets()
     margin = nf2ff_fit_margin_units(mesh, sim, _boundary(), targets)
     air = domain_air_margin_units(mesh, sim, _boundary(), targets)
-    assert margin == pytest.approx(0.8 * air)
-    assert margin < air
+    geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    assert air - margin == pytest.approx(pml_min + _pml_slack(targets))
+    assert margin >= geo_min
 
 
-def test_antenna_default_fraction_is_half_lambda():
+def test_antenna_default_fraction_is_capped_by_the_pml_rule():
     sim = SimpleNamespace(antenna_mode=True)  # no explicit lambdas
     mesh = _mesh()
     targets = _targets()
     air = domain_air_margin_units(mesh, sim, _boundary(), targets)
     margin = nf2ff_fit_margin_units(mesh, sim, _boundary(), targets)
-    # default 0.5 * lambda(f_start) == the default air margin, so the 0.8 cap wins
-    assert margin == pytest.approx(0.8 * air)
+    # default 0.5 * lambda(f_start) == the default air margin: the PML rule caps it
+    _geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    assert margin == pytest.approx(air - pml_min - _pml_slack(targets))
+
+
+def test_w_band_horn_default_box_obeys_both_clearances():
+    # The case that put the box one cell (0.18 mm) from the PML: a WR-12 horn,
+    # 75-82 GHz, antenna mode with its default lambda/2 air margin.
+    mesh = MeshSpec(
+        preset="medium",
+        drawing_unit="mm",
+        start_frequency=75e9,
+        stop_frequency=82e9,
+        target_frequency=79e9,
+    )
+    targets = compute_targets(mesh)
+    sim = SimpleNamespace(antenna_mode=True)
+    air = domain_air_margin_units(mesh, sim, _boundary(), targets)
+    margin = nf2ff_fit_margin_units(mesh, sim, _boundary(), targets)
+    geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    assert margin >= geo_min - 1e-12
+    assert air - margin >= pml_min
+    assert geo_min == pytest.approx(0.3656, abs=1e-3)  # lambda(82 GHz)/10, mm
+    assert pml_min == pytest.approx(0.914, abs=1e-3)  # lambda(82 GHz)/4, mm
+
+
+def test_required_air_margin_holds_both_clearances():
+    targets = _targets()
+    geo_min, pml_min = nf2ff_clearance_limits_units(targets)
+    assert nf2ff_required_air_margin_units(targets) == pytest.approx(
+        geo_min + pml_min + _pml_slack(targets)
+    )
+
+
+def test_pml_clearance_is_measured_from_the_inner_pml_line():
+    lines = [list(range(-20, 21))] * 3  # 1-unit cells, -20..20
+    pml = [8, 8, 8, 8, 0, 8]  # zmin is not PML
+    # inner PML boundary at +-12 on x/y, +12 on zmax
+    clearance, face = nf2ff_pml_clearance_units(
+        lines, pml, [-10.0, -11.0, -19.0], [10.0, 9.0, 11.5]
+    )
+    assert clearance == pytest.approx(0.5)
+    assert face == "zmax"
+    clearance, face = nf2ff_pml_clearance_units(
+        lines, [0] * 6, [-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]
+    )
+    assert clearance == float("inf") and face == ""
+    # a box reaching into the PML reports a negative clearance
+    clearance, _face = nf2ff_pml_clearance_units(
+        lines, pml, [-13.0, -5.0, -5.0], [5.0, 5.0, 5.0]
+    )
+    assert clearance == pytest.approx(-1.0)
 
 
 def test_auto_fit_uses_geometry_envelope_and_margin():

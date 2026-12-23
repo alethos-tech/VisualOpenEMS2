@@ -23,6 +23,24 @@ from app.models.port_specs import port_axes, validate_port
 from app.models.port_width import lumped_port_direction_error
 
 
+# easyMesh's mesh hint for ports (decorateOriginalMethods.default_auto_mesh_hint_for_ports).
+_PORT_MESH_HINT = {"is_port": True, "metal_edge_res": None, "dirs": "xyz"}
+
+
+class _PortMeshBox:
+    """Stand-in for an openEMS port object in easyMesh's primitive registry.
+
+    easyMesh meshes a port from its ``start``/``stop``/``priority`` only.
+    """
+
+    def __init__(self, start, stop, priority: int = 0) -> None:
+        import numpy as np
+
+        self.start = np.array(start, np.double)
+        self.stop = np.array(stop, np.double)
+        self.priority = priority
+
+
 @dataclass
 class MeshBuildResult:
     """Everything the GUI needs from a mesh build."""
@@ -65,7 +83,9 @@ def _domain_grid_lines(primitives, mesh, boundary, targets):
     margins = air_margin_units(mesh, list(boundary.air_margin), targets)
     dlo = [lo[i] - float(margins[2 * i]) for i in range(3)]
     dhi = [hi[i] + float(margins[2 * i + 1]) for i in range(3)]
-    return dlo, dhi
+    from app.meshing.symmetry import clip_box
+
+    return clip_box(dlo, dhi, boundary)
 
 
 def build_scene_csx(
@@ -441,6 +461,37 @@ def build_mesh_and_validate(
                 )
             except Exception as e:  # noqa: BLE001
                 _log(f"circ_waveguide port preview failed: {e}")
+        elif port.type == "waveguide":
+            # CST-style port: the run script solves the port face's modes. The
+            # mesh build does the same solve, so the modes can be checked
+            # before a run (log + port_modes/<port>_modes.png); the openEMS
+            # port itself (mode files, openEMS 0.37) is left to the run.
+            if build_mesh:
+                try:
+                    from app.simulation.wg_modes import solve_port_face
+
+                    b_start, b_stop = port.oriented(start, stop)
+                    _sol = solve_port_face(
+                        CSX,
+                        port,
+                        idx,
+                        b_start,
+                        b_stop,
+                        float(project.mesh.unit_to_meters()),
+                        float(project.mesh.start_frequency),
+                        float(project.mesh.stop_frequency),
+                        work_dir / "port_modes",
+                        log=_log,
+                    )
+                    # The run adds this port with AddWaveGuidePort, and the
+                    # easyMesh wrapper registers its box as a mesh primitive.
+                    # Register the same box here, so the preview grid is the
+                    # grid the solver builds.
+                    primitives_mesh_setup[
+                        _PortMeshBox(_sol.port_start, _sol.port_stop)
+                    ] = dict(_PORT_MESH_HINT)
+                except Exception as e:  # noqa: BLE001 - a preview, not the run
+                    _log(f"waveguide port '{port.name}': mode preview failed: {e}")
         else:
             # openEMS raises a bare "start and stop may not be identical in
             # excitation direction"; name the port and axis instead.
@@ -468,6 +519,13 @@ def build_mesh_and_validate(
                 )
             except Exception:  # noqa: BLE001 — protection must not block a build
                 _protected = None
+            try:
+                from app.meshing.stl_planes import stl_plane_setup
+
+                _stl_planes = stl_plane_setup(project, primitives, mesh.manual_mesh_lines)
+            except Exception as e:  # noqa: BLE001 — never block a build
+                _log(f"imported-solid face planes skipped: {e}")
+                _stl_planes = None
             setup = generate_mesh(
                 CSX,
                 mesh,
@@ -476,6 +534,7 @@ def build_mesh_and_validate(
                 primitives_mesh_setup=primitives_mesh_setup,
                 ports=active_ports,
                 protected=_protected,
+                stl_planes=_stl_planes,
             )
         # Zero-thickness PEC sheets only get their 1 nm thickness once the grid
         # exists — the mesher must see the authored geometry.
@@ -643,6 +702,7 @@ def build_mesh_and_validate(
             ports=active_ports,
             max_grading=mesh.effective_max_grading_ratio(),
             coord_system=mesh.coord_system,
+            boundary=project.boundary,
         )
         lines.extend(report_to_lines(report))
         # Timing / feasibility picture of THIS mesh (smallest cell -> timestep,

@@ -190,9 +190,9 @@ def _add_port(csx, port: PortDef, result: BuildResult, fdtd=None, index: int = 1
                 priority=15,
             )
         result.objects_built.append(f"port:{port.name}")
-    elif port.type == "rect_waveguide":
+    elif port.type in ("rect_waveguide", "waveguide"):
         result.warnings.append(
-            f"Port '{port.name}' rect_waveguide will be created in simulation script (needs FDTD)"
+            f"Port '{port.name}' {port.type} will be created in simulation script (needs FDTD)"
         )
     else:
         result.warnings.append(f"Unsupported port type in builder: {port.type}")

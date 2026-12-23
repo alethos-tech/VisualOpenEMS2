@@ -19,6 +19,7 @@ from app.meshing.repair import (
     min_cell,
     preview,
     protected_coordinates,
+    remove_slivers,
     repair_axis,
     repair_report,
 )
@@ -407,3 +408,45 @@ def test_engine_cell_is_engine_cause():
     )
     assert cell is not None
     assert cell.cause == "engine"
+
+
+# --------------------------------------------------------------------------- #
+# automatic sliver cleanup (always on, needs a requested min)
+# --------------------------------------------------------------------------- #
+# x lines of a corrugated horn: regular easyMesh lines from the axis, the
+# waveguide wall 1.5494 (fixed) 0.038 away from the regular line 1.5111
+HORN_X = [0.7556, 0.9444, 1.1333, 1.3222, 1.5111, 1.5494, 1.6011, 1.6442, 1.6872]
+HORN_FIXED = [0.7556, 1.5494, 1.6011, 1.6442, 1.6872]
+
+
+def test_remove_slivers_drops_the_auto_line_next_to_a_fixed_one():
+    reps = remove_slivers(HORN_X, "x", 0.048, HORN_FIXED, ratio=1.35, max_cell=0.192)
+    assert reps
+    after = reps[-1].after
+    assert not any(abs(v - 1.5111) < 1e-6 for v in after)
+    for v in HORN_FIXED:
+        assert any(abs(a - v) < 1e-9 for a in after)
+    assert min_cell(after) >= 0.0429  # the fixed-fixed cells set the min now
+    assert np.diff(after).max() <= 0.192 + 1e-9
+
+
+def test_remove_slivers_keeps_a_gap_between_two_fixed_lines():
+    lines = [0.0, 0.2, 0.4, 0.43, 0.6, 0.8]
+    assert remove_slivers(lines, "x", 0.05, [0.4, 0.43], ratio=1.5) == []
+
+
+def test_remove_slivers_keeps_a_graded_run():
+    """Cells below the min that grade smoothly away from the edge stay."""
+    lines = [0.0, 0.04, 0.085, 0.14, 0.21, 0.3]
+    assert remove_slivers(lines, "x", 0.05, [0.0], ratio=1.5) == []
+
+
+def test_sliver_cleanup_runs_without_enforcement():
+    mesh = MeshSpec(min_cellsize=0.048)
+    assert mesh.enforce_min_cellsize is False
+    csx = _CSX({"x": HORN_X, "y": [0.0, 1.0, 2.0], "z": [0.0, 1.0, 2.0]})
+    applied = apply_mesh_repairs(
+        csx, mesh, _targets(0.192), protected={"x": HORN_FIXED}
+    )
+    assert [r.kind for r in applied] and all(r.kind == "sliver" for r in applied)
+    assert min_cell(csx.GetGrid().GetLines(0)) > 0.04

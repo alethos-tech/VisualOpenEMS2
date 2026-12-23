@@ -384,6 +384,11 @@ class Job:
                 "energy_db": self.progress.energy_db,
                 "elapsed_s": round(elapsed, 1) if elapsed else 0.0,
                 "eta_s": 0.0 if finished else self.progress.eta_seconds(),
+                # realistic: until the energy end criterion at the current
+                # decay rate (None while the energy is not yet decaying)
+                "eta_converge_s": (
+                    0.0 if finished else self.progress.converge_eta_seconds()
+                ),
             }
             log = list(self.log_tail[-max(1, int(log_lines)) :]) if include_log else []
             summary = (
@@ -709,6 +714,11 @@ class SweepJob:
                 "energy_db": self.progress.energy_db,
                 "elapsed_s": round(elapsed, 1) if elapsed else 0.0,
                 "eta_s": 0.0 if finished else self.progress.eta_seconds(),
+                # realistic: until the energy end criterion at the current
+                # decay rate (None while the energy is not yet decaying)
+                "eta_converge_s": (
+                    0.0 if finished else self.progress.converge_eta_seconds()
+                ),
             }
             points = [
                 {
