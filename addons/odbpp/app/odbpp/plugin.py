@@ -467,7 +467,7 @@ def install_menu_actions(main_window: QWidget, file_menu, import_menu, help_menu
         "ODB++-Produktmodell (Ordner/ZIP/tar) mit Matrix, Step-Profil, "
         "Kupfer-Features, Drill-Tools und Netlisten importieren",
     )
-    anchor = _find_action(file_menu, "CST Studio Package")
+    anchor = _find_action(file_menu, "CST Studio")
     if anchor is None:
         anchor = _find_action(file_menu, "FreeCAD")
     if anchor is not None:
@@ -481,7 +481,7 @@ def install_menu_actions(main_window: QWidget, file_menu, import_menu, help_menu
         "ODB++-Produktmodell (Ordner/ZIP/tar) als Kupferpolygone, Substrat, "
         "Vias und Bohrungen importieren",
     )
-    anchor = _find_action(import_menu, "CST Studio Package")
+    anchor = _find_action(import_menu, "CST Studio")
     if anchor is not None:
         import_menu.removeAction(geom_import)
         import_menu.insertAction(anchor, geom_import)
