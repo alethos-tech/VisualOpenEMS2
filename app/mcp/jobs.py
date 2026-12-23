@@ -20,6 +20,12 @@ from app.mcp.runs import (
     result_record,
     summarize_run,
 )
+from app.freecad_io.solidcraft_import import SolidcraftImportOptions
+from app.freecad_io.solidcraft_sweep import (
+    SolidcraftSweepPlan,
+    finish_solidcraft_sweep,
+    prepare_solidcraft_point,
+)
 from app.mcp.serialization import jsonable
 from app.mcp.session import SessionError
 from app.models.project import Project
@@ -481,8 +487,28 @@ class SweepJob:
                     return
                 self.current_step = index
                 self.current_label = str(step.label or "")
-                if 0 <= int(step.point_index) < len(self.points):
-                    self.points[int(step.point_index)].status = "running"
+                point = (
+                    self.points[int(step.point_index)]
+                    if 0 <= int(step.point_index) < len(self.points)
+                    else None
+                )
+                if point is not None:
+                    point.status = "preparing"
+                try:
+                    self._prepare_step(index - 1, step)
+                except Exception as exc:  # noqa: BLE001 - report one point
+                    if point is not None:
+                        point.status = "failed"
+                        point.error = f"prepare: {exc}"
+                    self.completed_steps = index
+                    if self.spec.stop_on_error:
+                        self.error = (
+                            f"Sweep stopped while preparing {step.label}: {exc}"
+                        )
+                        break
+                    continue
+                if point is not None:
+                    point.status = "running"
                 self.progress.reset()
                 criteria = float(self.project.sim.end_criteria or 0.0)
                 if criteria > 0.0:
@@ -493,8 +519,7 @@ class SweepJob:
                 code = self.runner.wait()
                 self.exit_code = code
                 self.completed_steps = index
-                if code not in (0, None) and 0 <= int(step.point_index) < len(self.points):
-                    point = self.points[int(step.point_index)]
+                if code not in (0, None) and point is not None:
                     point.status = "failed"
                     point.error = f"exit code {code}"
                 if code not in (0, None) and self.spec.stop_on_error:
@@ -505,6 +530,13 @@ class SweepJob:
             self._finish()
         except Exception as exc:  # noqa: BLE001 - a job failure must not kill the server
             self._fail(f"{type(exc).__name__}: {exc}")
+
+    def _prepare_step(self, index: int, step: SweepStep) -> None:
+        """Hook for jobs whose run script is generated just before it runs."""
+        return None
+
+    def _collect_results(self) -> dict[str, Any]:
+        return finish_sweep(self.staging, self.points, self.spec)
 
     def _on_log(self, line: str) -> None:
         with self.lock:
@@ -571,7 +603,7 @@ class SweepJob:
             self._finish_cancelled()
             return
         try:
-            result = finish_sweep(self.staging, self.points, self.spec)
+            result = self._collect_results()
             self.sweep_status = str(result.get("status") or "failed")
         except Exception as exc:  # noqa: BLE001 - one bad point must not hide others
             self.sweep_status = "failed"
@@ -715,6 +747,58 @@ class SweepJob:
                 "run_dir": str(self.run_dir) if self.run_dir else "",
                 "log_tail": log,
             }
+
+
+@dataclass
+class SolidcraftSweepJob(SweepJob):
+    """A Solidcraft parameter sweep: one re-export/import per point."""
+
+    plan: SolidcraftSweepPlan | None = None
+    import_options: SolidcraftImportOptions | None = None
+    freecad_cmd: str = ""
+    solidcraft_warnings: list[str] = field(default_factory=list)
+
+    def _prepare_step(self, index: int, step: SweepStep) -> None:
+        if self.plan is None:
+            raise RuntimeError("Solidcraft sweep plan is missing")
+        if not 0 <= int(index) < len(self.points):
+            raise RuntimeError(f"invalid sweep point index {index}")
+        point = self.points[int(index)]
+        script = prepare_solidcraft_point(
+            self.plan,
+            point,
+            base_project=self.project,
+            import_options=self.import_options,
+            freecad_cmd=self.freecad_cmd,
+        )
+        step.script_path = Path(script)
+        step.work_dir = Path(point.work_dir)
+        point.project_path = Path(point.work_dir) / "point_project.json"
+
+    def _collect_results(self) -> dict[str, Any]:
+        result = finish_solidcraft_sweep(
+            self.staging,
+            self.points,
+            self.spec,
+            self.project,
+        )
+        self.solidcraft_warnings.extend(result.get("warnings") or [])
+        return result
+
+    def _write_sweep_report(self) -> None:
+        # finish_solidcraft_sweep wrote the detailed parameter report already.
+        return None
+
+    def _metadata(self) -> dict[str, Any]:
+        payload = super()._metadata()
+        if self.plan is not None:
+            payload["solidcraft"] = {
+                "design": str(self.plan.design),
+                "package": str(self.plan.package),
+                "point_count": len(self.points),
+                "parameters": dict(self.spec.parameters),
+            }
+        return payload
 
 
 @dataclass
@@ -879,6 +963,66 @@ class JobManager:
                 run_id=job_id,
                 project_revision=project_revision,
                 runner_factory=self._runner_factory,
+            )
+            job.started_at = _now()
+            job.persist_cb = self._persist_job
+            job.changed_cb = self.on_project_changed
+            self._jobs[job_id] = job
+            self._persist_job(job)
+        job.start()
+        return job
+
+    def start_solidcraft_sweep(
+        self,
+        *,
+        project_path: Path,
+        project: Project,
+        work_dir: Path,
+        staging: Path,
+        settings: AppSettings,
+        spec: Any,
+        points: list[SweepPoint],
+        steps: list[SweepStep],
+        plan: SolidcraftSweepPlan,
+        import_options: SolidcraftImportOptions | None,
+        freecad_cmd: str,
+        label: str,
+        commit: bool,
+        project_revision: str,
+    ) -> SolidcraftSweepJob:
+        with self._lock:
+            for existing in self._jobs.values():
+                if (
+                    existing.project_path == project_path
+                    and existing.state in ("queued", "running", "cancelling")
+                ):
+                    raise SessionError(
+                        "E_BUSY",
+                        "A simulation is already running for this project.",
+                        hint="Wait for the job or cancel it first.",
+                        details={"job_id": existing.job_id},
+                    )
+            job_id = (
+                f"job-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+            )
+            job = SolidcraftSweepJob(
+                job_id=job_id,
+                project_path=Path(project_path),
+                project=project,
+                work_dir=Path(work_dir),
+                staging=Path(staging),
+                settings=settings,
+                spec=spec,
+                points=list(points),
+                steps=list(steps),
+                label=label,
+                commit=bool(commit),
+                run_id=job_id,
+                project_revision=project_revision,
+                runner_factory=self._runner_factory,
+                plan=plan,
+                import_options=import_options,
+                freecad_cmd=freecad_cmd,
             )
             job.started_at = _now()
             job.persist_cb = self._persist_job

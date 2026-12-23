@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://visualopenems.local/schemas/solidcraft-ports-v1.schema.json",
+  "title": "Solidcraft design ports (com.visualopenems.ports)",
+  "type": "object",
+  "required": ["format", "ports"],
+  "properties": {
+    "format": {
+      "const": "visualopenems-ports-v1"
+    },
+    "units": {
+      "const": "mm",
+      "default": "mm"
+    },
+    "ports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Port"
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "Vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "FaceRef": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "description": "FACE, or BODY|FACE when the name is not unique"
+        },
+        {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Port": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+        },
+        "type": {
+          "enum": ["lumped", "msl", "rect_waveguide", "circ_waveguide"]
+        },
+        "faces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FaceRef"
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "face": {
+          "$ref": "#/$defs/FaceRef"
+        },
+        "source_face": {
+          "type": "string",
+          "description": "Legacy convenience form; a FACE or BODY|FACE string"
+        },
+        "start": {
+          "$ref": "#/$defs/Vec3",
+          "description": "Optional explicit override; otherwise derived from faces"
+        },
+        "stop": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "prop_direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "exc_direction": {
+          "enum": ["x", "y", "z"]
+        },
+        "resistance": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 50
+        },
+        "excite": {
+          "type": "boolean",
+          "default": false
+        },
+        "reverse": {
+          "type": "boolean",
+          "default": false
+        },
+        "active": {
+          "type": "boolean",
+          "default": true
+        },
+        "excite_phase_deg": {
+          "type": "number",
+          "default": 0
+        },
+        "sparam_ref_mode": {
+          "enum": ["auto", "port", "fixed"],
+          "default": "auto"
+        },
+        "sparam_ref_z0": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "metal": {
+          "type": "string"
+        },
+        "lumped_width": {
+          "type": "string"
+        },
+        "wg_a": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_b": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wg_mode": {
+          "type": "string",
+          "minLength": 2
+        },
+        "wg_pol_ang": {
+          "type": "number"
+        },
+        "coax_r_i": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_r_o": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_r_os": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coax_pec_material": {
+          "type": "string"
+        },
+        "coax_dielectric_material": {
+          "type": "string"
+        },
+        "strip_height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cpw_gap": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

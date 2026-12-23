@@ -66,6 +66,47 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
   proprietary `.cst` container is not parsed. A ready-to-run export macro is
   included at [`app/freecad_io/cst_export_macro.bas`](app/freecad_io/cst_export_macro.bas)
   (see [CST import](docs/CST_IMPORT_DE.md)).
+- **ODB++ layout interface (optional add-on)** - native ODB++ product-model
+  import (folder, ZIP or tar/tar.gz; no external ODB++ library) via
+  **File -> ODB++...** / **Geometry -> Import -> ODB++...**. Reads
+  `matrix/matrix` (layer order, polarity, drill spans), step profile, copper
+  features (pads, lines, arcs, surfaces, standard and user-defined symbols),
+  drill `tools` (VIA/PLATED/NON_PLATED, finished sizes, blind/buried spans,
+  slots), `UNITS=MM|INCH` and optional `refnet`/`cadnet` netlists; emits copper
+  sheets/prisms/meshes, substrate, vias/barrels, NPTH and slots plus automatic
+  port suggestions (**Geometry -> Import -> Ports from ODB++...**). The dialog
+  supports an optional rectangular cutout in original ODB++ coordinates and
+  copper-layer selection for importing only a small PCB section, runs import
+  and port suggestions in background threads with progress, and auto-switches
+  very complex/fragmented copper layers to one mesh primitive per layer above
+  `auto_mesh_threshold` (default 1500 triangles) or
+  `auto_mesh_max_primitives` (default 128 parts; 0 disables each);
+  `OdbppSpec` is stored in the project JSON and MCP accepts `format="odbpp"`.
+  The Project / Geometry tree groups PCB primitives by layer (top to bottom)
+  and other geometry by kind, and lists materials/ports in collapsible
+  subgroups by material kind and port type (all groups start collapsed with
+  native arrow icons); geometry group headings have a checkbox to show/hide
+  the layer/group in the viewers. The base executable contains no
+  ODB++ parser code: install `VisualopenEMS_ODBPP_v<version>.zip` via
+  **Help -> Install ODB++ add-on...** (or use `addons/odbpp` in a source
+  checkout, built by `build_odbpp_addon.py`). In-app help: topic **ODB++ Import**
+  (also opened by **Help -> ODB++ add-on...**). See
+  [ODB++ add-on EN](docs/ODBPP_ADDON_EN.md) /
+  [ODB++-Add-on DE](docs/ODBPP_ADDON_DE.md).
+- **Solidcraft handoff package** — `solidcraft_openems.json` plus per-body
+  STL, one exchange snapshot, one STEP file, or **direct CSX primitive
+  parameters** (box/cylinder/sphere/polygon) without STL. Imports EM material
+  roles, ports, frequency, boundaries and mesh hints, with a remembered
+  Solidcraft-to-EM material mapping; snapshot faces can become lumped/MSL/
+  waveguide ports in the import dialog. Ports can also live in the `.sc` design
+  (`com.visualopenems.ports` metadata, `PORT_*` markers, or the native
+  **VisualopenEMS Ports** plugin) and are resolved by the exporter. Re-imports
+  replace only the same package. The reverse **Export Solidcraft Package** writes
+  primitive parameters plus a Solidcraft build script with named
+  `parameters.add` values.
+  **`tools/solidcraft_sweep.py`** (and MCP `voems_solidcraft_sweep`) varies
+  those parameters, re-imports each point and collects S-parameters/plots. See
+  [Solidcraft import](docs/SOLIDCRAFT_IMPORT_DE.md).
 - **`openems_export.json`** manifest from the FreeCAD export tools
 - **CSX primitives** — generic box, cylinder, polygon, and STL entries for non-FreeCAD workflows
 - **Named geometry variables** — define `L = 20`, `W = 10` in
@@ -94,7 +135,9 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 - Arc detection and **graded mesh refinement at metal interfaces** (fine next
   to PEC, coarsening into the air/dielectric by the max grading ratio)
 - Interactive mesh viewer with 3D scene and per-axis slice inspection
-  (per-object colour, transparency and visibility, set in the object dialogs)
+  (per-object colour, transparency and visibility, set in the object dialogs;
+  automatic mesh rebuild on entering the view runs in a background worker so
+  large PCB layouts stay responsive)
 - **Mesh Editor** — add / edit / delete manual grid lines per axis directly in
   the slice (click to add, click a line to select, Shift+click to add several,
   snap to geometry edges, multi-select with Del, right-click menu). Edits apply
@@ -137,7 +180,10 @@ Built with Python 3.11, PySide6 (Qt 6), and the openEMS/CSXCAD Python APIs.
 - **3D Design** — embedded read-only VTK view of the current project geometry
   (including imported STL), ports, NF2FF box and domain; per-object colours,
   global opacity, standard views, fit and pop-out; selecting a primitive or
-  port in the Project / Geometry list outlines it in 3D. The right-click menu
+  port in the Project / Geometry list outlines it in 3D. Triangle/tessellation
+  edges are hidden by default (**Mesh edges** checkbox in the Scene panel and
+  context menu off; high contrast still draws its bright outline), so copper
+  pours and imported meshes render as smooth solid surfaces. The right-click menu
   toggles X/Y/Z axes, labels and a numeric coordinate ruler (size, anchor,
   label size, ruler placement and tick side selectable; ruler, triad and camera
   fit follow the visible geometry when the domain box is hidden), can show a small
@@ -845,9 +891,9 @@ cited read-only knowledge search.
 - Tools: `voems_template_list`, `voems_project_create`, `voems_project_open`,
   `voems_project_get`, `voems_project_patch`, `voems_geometry_import`,
   `voems_mesh_validate`, `voems_mesh_refine`, `voems_simulation_run`,
-  `voems_sweep_run`, `voems_job_status`, `voems_job_cancel`,
-  `voems_bridge_status`, `voems_knowledge_search`, `voems_results_summary`,
-  `voems_results_export`, `voems_diagnose_run`.
+  `voems_sweep_run`, `voems_solidcraft_sweep`, `voems_job_status`,
+  `voems_job_cancel`, `voems_bridge_status`, `voems_knowledge_search`,
+  `voems_results_summary`, `voems_results_export`, `voems_diagnose_run`.
 - Guide: [MCP prototype (EN)](docs/MCP_PROTOTYPE_EN.md) and
   [MCP-Prototyp (DE)](docs/MCP_PROTOTYPE_DE.md).
 
@@ -1210,12 +1256,16 @@ opens the online copy.
 |----------|-------------|
 | [docs/ANLEITUNG_EN.md](docs/ANLEITUNG_EN.md) | Full guide: FreeCAD antenna → simulation (EN) |
 | [docs/ANLEITUNG_DE.md](docs/ANLEITUNG_DE.md) | Full guide (DE) |
+| [docs/SOLIDCRAFT_IMPORT_DE.md](docs/SOLIDCRAFT_IMPORT_DE.md) | Solidcraft handoff package: manifest, STL/snapshot/STEP, EM materials, ports, bridge (DE) |
+| [docs/SOLIDCRAFT_INTEGRATION_PLAN_DE.md](docs/SOLIDCRAFT_INTEGRATION_PLAN_DE.md) | Solidcraft integration contract and Phase-0 plan: schema, mapping rules, reference models, module structure (DE) |
+| [docs/ODBPP_ADDON_EN.md](docs/ODBPP_ADDON_EN.md) | Optional ODB++ add-on: supported product model (matrix/profile/features/tools/netlists), primitives, GUI/MCP usage, build, limits (EN) |
+| [docs/ODBPP_ADDON_DE.md](docs/ODBPP_ADDON_DE.md) | Optionales ODB++-Add-on: unterstütztes Produktmodell, Primitive, GUI-/MCP-Nutzung, Build, Grenzen (DE) |
 | [docs/AI_IMPLEMENTATION_EN.md](docs/AI_IMPLEMENTATION_EN.md) | AI implementation: architecture, data flow, safety gates, backend, patches, preflight, tests, extension guide (EN) |
 | [docs/AI_IMPLEMENTATION_DE.md](docs/AI_IMPLEMENTATION_DE.md) | KI-Implementierung: Architektur, Datenfluss, Sicherheitsschranken, Backend, Patches, Preflight, Tests, Erweiterungen (DE) |
-| [docs/MCP_INTEGRATION_EN.md](docs/MCP_INTEGRATION_EN.md) | MCP integration concept and tool reference: architecture, 17 tools, jobs, live GUI bridge, knowledge search, safety gates, client setup, roadmap (design draft, EN) |
-| [docs/MCP_INTEGRATION_DE.md](docs/MCP_INTEGRATION_DE.md) | MCP-Integrationskonzept und Tool-Referenz: Architektur, 17 Tools, Jobs, Live-GUI-Bridge, Knowledge-Suche, Sicherheit, Client-Einrichtung, Roadmap (Entwurf, DE) |
-| [docs/MCP_PROTOTYPE_EN.md](docs/MCP_PROTOTYPE_EN.md) | MCP prototype: installation, launcher, seventeen tools incl. solver jobs, setup-only builds, read-only projects, persistent jobs, Touchstone-only evaluation, live GUI bridge, knowledge search, sweeps, STL/STEP/CST/Gerber/KiCad import, mesh refine, results/export and diagnosis, client setup, tests and limits (EN) |
-| [docs/MCP_PROTOTYPE_DE.md](docs/MCP_PROTOTYPE_DE.md) | MCP-Prototyp: Installation, Launcher, siebzehn Tools inkl. Solver-Jobs, Setup-only-Läufen, Read-only-Projekten, persistenten Jobs, Touchstone-Auswertung, Live-GUI-Bridge, Knowledge-Suche, Sweeps, STL/STEP/CST/Gerber/KiCad-Import, Mesh-Refine, Ergebnisse/Export und Diagnose, Client-Einrichtung, Tests und Grenzen (DE) |
+| [docs/MCP_INTEGRATION_EN.md](docs/MCP_INTEGRATION_EN.md) | MCP integration concept and tool reference: architecture, 18 tools, jobs, live GUI bridge, knowledge search, safety gates, client setup, roadmap (design draft, EN) |
+| [docs/MCP_INTEGRATION_DE.md](docs/MCP_INTEGRATION_DE.md) | MCP-Integrationskonzept und Tool-Referenz: Architektur, 18 Tools, Jobs, Live-GUI-Bridge, Knowledge-Suche, Sicherheit, Client-Einrichtung, Roadmap (Entwurf, DE) |
+| [docs/MCP_PROTOTYPE_EN.md](docs/MCP_PROTOTYPE_EN.md) | MCP prototype: installation, launcher, eighteen tools incl. solver jobs, setup-only builds, read-only projects, persistent jobs, Touchstone-only evaluation, live GUI bridge, knowledge search, variable and Solidcraft sweeps, STL/STEP/CST/Gerber/KiCad/ODB++ import, mesh refine, results/export and diagnosis, client setup, tests and limits (EN) |
+| [docs/MCP_PROTOTYPE_DE.md](docs/MCP_PROTOTYPE_DE.md) | MCP-Prototyp: Installation, Launcher, achtzehn Tools inkl. Solver-Jobs, Setup-only-Läufen, Read-only-Projekten, persistenten Jobs, Touchstone-Auswertung, Live-GUI-Bridge, Knowledge-Suche, Variablen- und Solidcraft-Sweeps, STL/STEP/CST/Gerber/KiCad/ODB++-Import, Mesh-Refine, Ergebnisse/Export und Diagnose, Client-Einrichtung, Tests und Grenzen (DE) |
 | [docs/MCP_TUTORIAL_EN.md](docs/MCP_TUTORIAL_EN.md) | MCP tutorial: real 2.45 GHz FR4 patch project created over MCP, with mesh build, setup-only/full run, results, diagnosis, export, project layout and reproducible script (EN) |
 | [docs/MCP_TUTORIAL_DE.md](docs/MCP_TUTORIAL_DE.md) | MCP-Tutorial: echtes 2,45-GHz-FR4-Patchprojekt über MCP angelegt, mit Mesh-Bau, Setup-only-/Voll-Lauf, Ergebnissen, Diagnose, Export, Projektstruktur und reproduzierbarem Skript (DE) |
 | [docs/LINUX.md](docs/LINUX.md) | Linux install from source: venv/PEP 668, openEMS 0.37, easyMesh, FreeCAD, path configuration and native build |

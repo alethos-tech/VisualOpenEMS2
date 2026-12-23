@@ -35,6 +35,21 @@ _REQUIRED_MEMBERS = (
     "app/ui/project_patch_dialog.py",
 )
 
+#: Optional ODB++ layout add-on (not part of the base executable).
+ODBPP_ADDON_ID = "visualopenems.odbpp"
+ODBPP_ADDON_FOLDER = Path("plugins") / "odbpp"
+_ODBPP_REQUIRED_MEMBERS = (
+    "app/odbpp/__init__.py",
+    "app/odbpp/features.py",
+    "app/odbpp/product.py",
+    "app/odbpp/symbols.py",
+    "app/odbpp/render.py",
+    "app/odbpp/importer.py",
+    "app/odbpp/ports.py",
+    "app/odbpp/dialog.py",
+    "app/odbpp/plugin.py",
+)
+
 
 @dataclass(frozen=True)
 class AddonInfo:
@@ -63,7 +78,9 @@ def version_at_least(current: str, minimum: str) -> bool:
     return a + (0,) * (length - len(a)) >= b + (0,) * (length - len(b))
 
 
-def _read_manifest(folder: Path) -> tuple[dict | None, str]:
+def _read_manifest(
+    folder: Path, expected_id: str = ADDON_ID
+) -> tuple[dict | None, str]:
     path = folder / MANIFEST_NAME
     if not path.is_file():
         return None, f"missing {MANIFEST_NAME}"
@@ -73,7 +90,7 @@ def _read_manifest(folder: Path) -> tuple[dict | None, str]:
         return None, f"cannot read {MANIFEST_NAME}: {exc}"
     if not isinstance(payload, dict):
         return None, f"{MANIFEST_NAME} is not a JSON object"
-    if str(payload.get("id") or "") != ADDON_ID:
+    if str(payload.get("id") or "") != expected_id:
         return None, f"{MANIFEST_NAME} has an unexpected id"
     if not str(payload.get("version") or "").strip():
         return None, f"{MANIFEST_NAME} has no version"
@@ -225,6 +242,142 @@ def remove_ai_addon(install_root: Path | None = None) -> tuple[bool, str]:
     target = base / ADDON_FOLDER
     if not target.exists():
         return True, "AI add-on is not installed."
+    try:
+        shutil.rmtree(target)
+    except OSError as exc:
+        return False, f"Could not remove {target}: {exc}"
+    return True, f"Removed {target}. Restart VisualopenEMS."
+
+
+# --------------------------------------------------------------------------- #
+# Optional ODB++ layout add-on
+# --------------------------------------------------------------------------- #
+def find_odbpp_addon(install_root: Path | None = None) -> AddonStatus:
+    """Locate and validate the optional ODB++ add-on.
+
+    Frozen builds and explicit ``install_root`` look in ``plugins/odbpp`` next
+    to the EXE.  Source runs prefer an installed ``plugins/odbpp`` and fall
+    back to the in-tree add-on source ``addons/odbpp`` so development works
+    without copying files.  The base application contains no ODB++ parser.
+    """
+    source_candidates: list[tuple[Path, bool]] = []
+    if install_root is not None:
+        source_candidates.append((Path(install_root) / ODBPP_ADDON_FOLDER, False))
+    else:
+        base = install_dir()
+        source_candidates.append((base / ODBPP_ADDON_FOLDER, False))
+        if not is_frozen():
+            source_candidates.append(
+                (base / "addons" / "odbpp", True)
+            )
+    folder: Path | None = None
+    source_tree = False
+    for candidate, flag in source_candidates:
+        if candidate.is_dir():
+            folder = candidate
+            source_tree = flag
+            break
+    if folder is None:
+        return AddonStatus(False, error="ODB++ add-on not installed")
+    manifest, error = _read_manifest(folder, ODBPP_ADDON_ID)
+    if manifest is None:
+        return AddonStatus(False, error=error)
+    version = str(manifest.get("version") or "").strip()
+    minimum = str(manifest.get("min_app_version") or version).strip()
+    if not version_at_least(__version__, minimum):
+        return AddonStatus(
+            False,
+            error=(
+                f"ODB++ add-on {version} needs VisualopenEMS {minimum} or "
+                f"newer (this is {__version__})."
+            ),
+        )
+    missing = [
+        name for name in _ODBPP_REQUIRED_MEMBERS if not (folder / name).is_file()
+    ]
+    if missing:
+        return AddonStatus(
+            False,
+            error="ODB++ add-on is incomplete: " + ", ".join(missing[:3]),
+        )
+    return AddonStatus(
+        True,
+        AddonInfo(
+            path=folder,
+            version=version,
+            min_app_version=minimum,
+            source_tree=source_tree,
+        ),
+    )
+
+
+def activate_odbpp_addon(info: AddonInfo) -> tuple[bool, str]:
+    """Make the ODB++ add-on's ``app.odbpp`` package importable."""
+    plugin_app = info.path / "app"
+    if not (plugin_app / "odbpp" / "__init__.py").is_file():
+        return False, "ODB++ add-on has no app/odbpp package"
+    try:
+        import app as app_package
+
+        if str(plugin_app) not in app_package.__path__:
+            app_package.__path__.insert(0, str(plugin_app))
+        vendor = info.path / "vendor"
+        if vendor.is_dir() and str(vendor) not in sys.path:
+            sys.path.insert(0, str(vendor))
+    except Exception as exc:  # noqa: BLE001 - report, never crash startup
+        return False, f"could not activate ODB++ add-on: {exc}"
+    return True, ""
+
+
+def install_odbpp_addon_zip(
+    zip_path: Path | str, install_root: Path | None = None
+) -> tuple[bool, str]:
+    """Install an ODB++ add-on ZIP below ``plugins/odbpp``."""
+    source = Path(zip_path).expanduser()
+    if not source.is_file():
+        return False, f"File not found: {source}"
+    base = Path(install_root) if install_root is not None else install_dir()
+    plugins = base / "plugins"
+    target = plugins / "odbpp"
+    if target.exists():
+        return False, "An ODB++ add-on is already installed. Remove plugins\\odbpp first."
+    plugins.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="odbpp-addon-", dir=str(plugins)))
+    try:
+        with zipfile.ZipFile(source) as archive:
+            _safe_extract(archive, tmp)
+        manifest, error = _read_manifest(tmp, ODBPP_ADDON_ID)
+        if manifest is None:
+            return False, error
+        version = str(manifest.get("version") or "").strip()
+        minimum = str(manifest.get("min_app_version") or version).strip()
+        if not version_at_least(__version__, minimum):
+            return False, (
+                f"ODB++ add-on {version} needs VisualopenEMS {minimum} or "
+                f"newer (this is {__version__})."
+            )
+        missing = [
+            name
+            for name in _ODBPP_REQUIRED_MEMBERS
+            if not (tmp / name).is_file()
+        ]
+        if missing:
+            return False, "ODB++ add-on is incomplete: " + ", ".join(missing[:3])
+        tmp.rename(target)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        return False, f"Could not install ODB++ add-on: {exc}"
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    return True, str(target)
+
+
+def remove_odbpp_addon(install_root: Path | None = None) -> tuple[bool, str]:
+    """Remove plugins/odbpp.  The application must be restarted beforehand."""
+    base = Path(install_root) if install_root is not None else install_dir()
+    target = base / ODBPP_ADDON_FOLDER
+    if not target.exists():
+        return True, "ODB++ add-on is not installed."
     try:
         shutil.rmtree(target)
     except OSError as exc:

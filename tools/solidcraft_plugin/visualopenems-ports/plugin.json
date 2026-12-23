@@ -1,0 +1,118 @@
+{
+  "id": "visualopenems-ports",
+  "name": "VisualopenEMS Ports",
+  "version": "0.1.0",
+  "description": "Set, list and remove VisualopenEMS ports in the design metadata.",
+  "capabilities": ["commands@0.2"],
+  "runtime": {
+    "module": "visualopenems-ports.wasm",
+    "commands": [
+      "selection.get",
+      "document.metadata",
+      "document.metadata.set"
+    ],
+    "entries": [
+      {
+        "name": "set-port",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Port name",
+              "minLength": 1
+            },
+            "type": {
+              "type": "string",
+              "title": "Port type",
+              "enum": ["lumped", "msl", "rect_waveguide", "circ_waveguide"],
+              "default": "lumped"
+            },
+            "faces": {
+              "type": "array",
+              "title": "Faces (BODY|FACE, optional)",
+              "description": "Leave empty to use the faces selected in SolidCraft.",
+              "items": {"type": "string"}
+            },
+            "resistance": {
+              "type": "number",
+              "title": "Resistance",
+              "default": 50,
+              "minimum": 0.001,
+              "unit": "Ω"
+            },
+            "excite": {
+              "type": "boolean",
+              "title": "Excite",
+              "default": false
+            },
+            "reverse": {
+              "type": "boolean",
+              "title": "Reverse",
+              "default": false
+            },
+            "prop_direction": {
+              "type": "string",
+              "title": "MSL propagation",
+              "enum": ["x", "y", "z"]
+            },
+            "exc_direction": {
+              "type": "string",
+              "title": "MSL substrate",
+              "enum": ["x", "y", "z"]
+            },
+            "wg_a": {"type": "number", "title": "Waveguide a", "unit": "mm"},
+            "wg_b": {"type": "number", "title": "Waveguide b", "unit": "mm"},
+            "wg_radius": {"type": "number", "title": "Waveguide radius", "unit": "mm"},
+            "wg_mode": {"type": "string", "title": "Waveguide mode"},
+            "sparam_ref_mode": {
+              "type": "string",
+              "title": "S-param reference",
+              "enum": ["auto", "port", "fixed"],
+              "default": "auto"
+            },
+            "sparam_ref_z0": {
+              "type": "number",
+              "title": "S-param Z0",
+              "unit": "Ω"
+            },
+            "notes": {"type": "string", "title": "Notes"}
+          }
+        },
+        "slots": [{"kind": "ribbon", "name": "Model"}]
+      },
+      {
+        "name": "list-ports",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "slots": [{"kind": "ribbon", "name": "Model"}]
+      },
+      {
+        "name": "remove-port",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Port name",
+              "minLength": 1
+            }
+          }
+        },
+        "slots": [{"kind": "ribbon", "name": "Model"}]
+      }
+    ],
+    "limits": {
+      "fuel": 2000000000,
+      "memory_mib": 32,
+      "deadline_ms": 10000
+    }
+  }
+}

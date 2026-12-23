@@ -794,6 +794,106 @@ class KiCadSpec:
 
 
 @dataclass
+class OdbppSpec:
+    """ODB++ layout import settings stored with the project.
+
+    The optional ODB++ add-on (``plugins/odbpp``) reads the matrix, profile,
+    copper features, drill tools and netlists; these values control how the
+    geometry is turned into openEMS primitives and are reused on re-import.
+    """
+
+    source: str = ""
+    board_thickness_mm: float = 1.6
+    copper_thickness_mm: float = 0.035
+    copper_as_sheet: bool = True
+    #: "" = derive from copper_as_sheet; "sheet" | "prism" | "mesh"
+    copper_mode: str = ""
+    #: auto-switch a copper layer to one mesh primitive above this triangle estimate
+    auto_mesh_threshold: int = 1500
+    #: auto-switch a copper layer to one mesh primitive above this many parts
+    auto_mesh_max_primitives: int = 128
+    #: optional rectangular cutout in original ODB++ coordinates (mm, Y-up):
+    #: [x_min, y_min, x_max, y_max]; None imports the full board
+    cutout_bounds_mm: list[float] | None = None
+    #: optional subset of copper layer names; empty = all copper layers
+    selected_copper_layers: list[str] = field(default_factory=list)
+    substrate_material: str = "odbpp_substrate"
+    substrate_epsilon: float = 4.4
+    substrate_tand: float = 0.02
+    via_plating_radius_mm: float = 0.025
+    include_vias: bool = True
+    include_plated_holes: bool = True
+    include_npth: bool = False
+    flip_y: bool = False
+    #: open the port-suggestion dialog after a successful import
+    suggest_ports: bool = True
+    arc_error_mm: float = 0.01
+    simplify_mm: float = 0.0
+    min_area_mm2: float = 0.005
+    clip_to_outline: bool = True
+    create_substrate: bool = True
+
+    def import_options(self):
+        """Return a :class:`OdbppImportOptions` matching this spec."""
+        try:
+            from app.odbpp.importer import OdbppImportOptions
+        except ImportError:
+            # The add-on is optional; activate it on first explicit use in a
+            # source checkout / installed plugins folder.
+            from app.addons import activate_odbpp_addon, find_odbpp_addon
+
+            status = find_odbpp_addon()
+            if status.info is None:
+                raise ImportError(
+                    "ODB++ add-on is not installed: " + (status.error or "")
+                ) from None
+            ok, error = activate_odbpp_addon(status.info)
+            if not ok:
+                raise ImportError(f"ODB++ add-on could not be activated: {error}")
+            from app.odbpp.importer import OdbppImportOptions
+
+        cutout = None
+        if isinstance(self.cutout_bounds_mm, (list, tuple)) and len(
+            self.cutout_bounds_mm
+        ) == 4:
+            try:
+                cutout = [float(v) for v in self.cutout_bounds_mm]
+            except (TypeError, ValueError):
+                cutout = None
+        return OdbppImportOptions(
+            board_thickness_mm=float(self.board_thickness_mm),
+            copper_thickness_mm=float(self.copper_thickness_mm),
+            copper_as_sheet=bool(self.copper_as_sheet),
+            copper_mode=str(self.copper_mode or ""),
+            auto_mesh_threshold=int(self.auto_mesh_threshold),
+            auto_mesh_max_primitives=int(
+                getattr(self, "auto_mesh_max_primitives", 128)
+            ),
+            cutout_bounds_mm=cutout,
+            selected_copper_layers=[
+                str(name)
+                for name in (self.selected_copper_layers or [])
+                if str(name).strip()
+            ],
+            substrate_material=str(
+                self.substrate_material or "odbpp_substrate"
+            ),
+            substrate_epsilon=float(self.substrate_epsilon),
+            substrate_tand=float(self.substrate_tand),
+            via_plating_radius_mm=float(self.via_plating_radius_mm),
+            include_vias=bool(self.include_vias),
+            include_plated_holes=bool(self.include_plated_holes),
+            include_npth=bool(self.include_npth),
+            flip_y=bool(self.flip_y),
+            arc_error_mm=float(self.arc_error_mm),
+            simplify_mm=float(self.simplify_mm),
+            min_area_mm2=float(self.min_area_mm2),
+            clip_to_outline=bool(self.clip_to_outline),
+            create_substrate=bool(self.create_substrate),
+        )
+
+
+@dataclass
 class CstSpec:
     """CST Studio export-package import settings stored with the project.
 
@@ -832,9 +932,72 @@ class CstSpec:
 
 
 @dataclass
+class SolidcraftSpec:
+    """Solidcraft handoff-package import settings stored with the project.
+
+    The package is a manifest (``solidcraft_openems.json``) plus per-body STL,
+    one exchange snapshot, or one STEP file.  The manifest carries the EM
+    intent (materials, ports, frequency, boundaries, mesh) that CAD cannot.
+    """
+
+    source: str = ""
+    design: str = ""
+    revision: str = ""
+    #: One id per bridge export; replace_geometry removes exactly these bodies.
+    import_id: str = ""
+    #: Solidcraft exchange-snapshot schema used by the last import (0 for STL/STEP).
+    snapshot_schema: int = 0
+    #: ISO timestamp of the last successful import.
+    last_import: str = ""
+    #: Ports created by this package on the last import.  A re-import from the
+    #: same source replaces exactly these entries; manually added ports are kept.
+    port_names: list[str] = field(default_factory=list)
+    #: Solidcraft material name -> VisualopenEMS material name, remembered for
+    #: the next import of the same project.
+    material_map: dict[str, str] = field(default_factory=dict)
+    #: Import options actually used (merge mode, mappings, limits).
+    options: dict[str, Any] = field(default_factory=dict)
+
+    def import_options(self):
+        """Return :class:`SolidcraftImportOptions` matching this spec."""
+        from app.freecad_io.solidcraft_import import SolidcraftImportOptions
+
+        return SolidcraftImportOptions(
+            import_mode=str(self.options.get("import_mode", "merge") or "merge"),
+            replace_ports=bool(self.options.get("replace_ports", False)),
+            unmapped_material=str(
+                self.options.get("unmapped_material", "error") or "error"
+            ),
+            infer_materials=bool(self.options.get("infer_materials", False)),
+            allow_missing_bodies=bool(
+                self.options.get("allow_missing_bodies", False)
+            ),
+            require_excitation=bool(
+                self.options.get("require_excitation", True)
+            ),
+            max_triangles_per_body=int(
+                self.options.get("max_triangles_per_body", 2_000_000)
+            ),
+            sheet_thickness_mm=float(
+                self.options.get("sheet_thickness_mm", 0.1)
+            ),
+            use_primitives=bool(self.options.get("use_primitives", True)),
+            material_map=dict(self.material_map or {}),
+            extra_ports=[
+                dict(item)
+                for item in (self.options.get("extra_ports") or [])
+                if isinstance(item, dict)
+            ],
+            copy_geometry_into_project=bool(
+                self.options.get("copy_geometry_into_project", True)
+            ),
+        )
+
+
+@dataclass
 class GeometryFile:
     path: str
-    format: str = "step"  # step|stp|stl|obj|fcstd
+    format: str = "step"  # step|stp|stl|obj|fcstd|solidcraft
     unit: str = "mm"
     # optional saved triangle mesh (.npy) for STL/OBJ/FCStd imports
     mesh_path: str = ""
@@ -897,7 +1060,7 @@ def _map_project_paths(data: dict[str, Any], base: Path, *, relative: bool) -> N
                 if key in prim:
                     prim[key] = _path_for_json(prim[key], base, relative=relative)
 
-    for section in ("sim", "nf2ff", "gerber", "kicad", "cst"):
+    for section in ("sim", "nf2ff", "gerber", "kicad", "odbpp", "cst"):
         block = data.get(section)
         if not isinstance(block, dict):
             continue
@@ -930,8 +1093,12 @@ class Project:
     gerber: GerberSpec = field(default_factory=GerberSpec)
     #: Native KiCad board import options (persisted with the project)
     kicad: KiCadSpec = field(default_factory=KiCadSpec)
+    #: Optional ODB++ add-on import options (persisted with the project)
+    odbpp: OdbppSpec = field(default_factory=OdbppSpec)
     #: CST Studio export-package import options (persisted with the project)
     cst: CstSpec = field(default_factory=CstSpec)
+    #: Solidcraft handoff-package import options (persisted with the project)
+    solidcraft: SolidcraftSpec = field(default_factory=SolidcraftSpec)
     freecad_cmd: str = ""
     notes: str = ""
     # optional patch-antenna geometry overrides (GUI dialog); None => example defaults
@@ -1083,12 +1250,32 @@ class Project:
         data["kicad"] = _make(
             KiCadSpec, kicad_data if isinstance(kicad_data, dict) else {}
         )
+        odbpp_data = data.get("odbpp")
+        data["odbpp"] = _make(
+            OdbppSpec, odbpp_data if isinstance(odbpp_data, dict) else {}
+        )
+        if not isinstance(data["odbpp"].selected_copper_layers, list):
+            data["odbpp"].selected_copper_layers = []
+        cutout_bounds = data["odbpp"].cutout_bounds_mm
+        if not (isinstance(cutout_bounds, (list, tuple)) and len(cutout_bounds) == 4):
+            data["odbpp"].cutout_bounds_mm = None
         cst_data = data.get("cst")
         data["cst"] = _make(
             CstSpec, cst_data if isinstance(cst_data, dict) else {}
         )
         if not isinstance(data["cst"].port_names, list):
             data["cst"].port_names = []
+        solidcraft_data = data.get("solidcraft")
+        data["solidcraft"] = _make(
+            SolidcraftSpec,
+            solidcraft_data if isinstance(solidcraft_data, dict) else {},
+        )
+        if not isinstance(data["solidcraft"].port_names, list):
+            data["solidcraft"].port_names = []
+        if not isinstance(data["solidcraft"].material_map, dict):
+            data["solidcraft"].material_map = {}
+        if not isinstance(data["solidcraft"].options, dict):
+            data["solidcraft"].options = {}
         pp = data.get("patch_params")
         data["patch_params"] = dict(pp) if isinstance(pp, dict) else None
         prims = data.get("primitives")

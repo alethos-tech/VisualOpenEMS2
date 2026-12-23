@@ -1,0 +1,14 @@
+{
+  "entry": "list-ports",
+  "design": "ports-design.sc",
+  "params": {},
+  "expect": {
+    "reply": {
+      "result": {
+        "format": "visualopenems-ports-v1",
+        "units": "mm",
+        "ports": [{"name": "p1"}]
+      }
+    }
+  }
+}

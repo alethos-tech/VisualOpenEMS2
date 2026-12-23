@@ -102,18 +102,38 @@ Installation dieses Projekts oder `PATH`) und startet die GUI ohne
 Konsolenfenster. Mit `VISUALOPENEMS_PYTHON=C:\pfad\pythonw.exe` lässt sich der
 Interpreter überschreiben.
 
-**Menüleiste:** `File` (New/Open/Save, Import Geometry, Open Work Folder, Exit),
+**Menüleiste:** `File` (New/Open/Save, Import Geometry, mit Add-on **ODB++…**, Open Work Folder, Exit),
 `Project` (Presets), `Geometry` (Box/Cylinder/Port/Dump, Ports / Dumps… = **Strg+Umschalt+D**, Edit/Duplicate/Delete Selected = **Strg+D**/**Entf**, Fit NF2FF — das Gleiche per Rechtsklick auf einen Tree-Eintrag),
 `Mesh` (`Build CSX + Mesh + Validate` = **Strg+M**), `Simulation` (`Run Simulation` = **Ctrl+R**, Script,
 S-Params Viewer, Antenna Pattern Viewer / Pop-out Antenna Graph),
 `View` (Tabs, Log Panel = **Ctrl+L**, Project / Geometry Panel = **Ctrl+B**),
 `Settings` (General Settings…, Simulation engine…, Viewer settings → Field Viewer / 3D Design / 3D Antenna Pattern / Mesh-Viewer, MCP),
-`Help` (Help = **F1**, **Documentation & tutorials…** lädt die separaten
-Doku-/Tutorial-ZIPs SHA-256-geprüft neben die EXE, ANLEITUNG, README, About).
+`Help` (Help = **F1**, **Install ODB++ add-on…** sowie mit Add-on **ODB++ add-on…**,
+**Documentation & tutorials…** lädt die separaten Doku-/Tutorial-ZIPs
+SHA-256-geprüft neben die EXE, ANLEITUNG, README, About).
 
 Das **Projekt-/Geometrie-Panel** links (Tree) lässt sich per **Rechtsklick** auf
 die leere Fläche darunter oder über `View` → **Project / Geometry Panel**
 (**Ctrl+B**) aus- und wieder einblenden (Zustand wird gespeichert).
+
+**Gruppierter Projektbaum.** Der Baum gruppiert Primitive statt einer flachen
+Liste: PCB-Importe (ODB++, Gerber/KiCad) erscheinen nach Kupferlage von oben
+nach unten (`Layer: <Name>`), danach `Substrate / Dielectric`, `Vias`,
+`Plated Holes (Barrels)`, `Slots`, `NPTH Holes` und weitere Geometriearten;
+allgemeine Projekte werden nach Primitive-Art gruppiert. `Materials` und
+`Ports` sind eigene aufklappbare Bereiche und nach Materialart (`PEC /
+Conductors`, `Dielectrics`, `Conducting Sheets`, `Lumped RLC`, `Ignored`)
+bzw. Port-Typ (`Lumped Ports`, `MSL / Microstrip Ports`, …) unterteilt.
+Alle Gruppen starten **zugeklappt** und tragen native Qt-Pfeile; Doppelklick
+auf die Überschrift oder der Rechtsklick-Eintrag **Expand/Collapse
+'<Gruppe>'** klappt sie ein/aus (der Zustand bleibt beim Neuaufbau erhalten).
+Jede Geometrie-Gruppe hat eine Checkbox, die alle Objekte der Lage/Gruppe im
+Mesh-Viewer und 3D-Design ein-/ausblendet (nur Anzeige, Simulation
+unverändert; ausgeblendete Einträge werden grau). `Materials`-/`Ports`-
+Überschriften sind nicht abhakbar; Auswahl, Bearbeiten und Hervorheben
+einzelner Einträge bleiben wie gewohnt. Rechtsklick auf eine Gruppe bietet
+Expand/Collapse sowie **Show/Hide selected objects**; Gruppen-Überschriften
+können nicht gelöscht werden und heben kein Einzelobjekt hervor.
 
 Das **Log-Panel** (unterhalb der Tabs, ein-/ausblendbar mit **Ctrl+L**) hat drei
 Tabs: **Log** (openEMS-/App-Log), **Mesh Report** (der Mesh-Check-Report,
@@ -384,10 +404,17 @@ Das **Geometry**-Menü ist nach Aufgaben gruppiert: **Add ▸** legt Objekte an
 (Box, Cylinder, Cylindrical Shell, Sphere, Spherical Shell, Polygon, Wire,
 Curve, Lumped Element, dann Material, Assignment, Port, Field Dump),
 **Import ▸** liest CAD/PCB-Daten ein (Gerber,
-KiCad, CST, Port-Vorschläge), **NF2FF ▸** enthält die Far-Field-Box. Darunter
+KiCad, CST, Solidcraft, mit optionalem Add-on ODB++ sowie Port-Vorschläge
+aus KiCad/Gerber/ODB++), **NF2FF ▸** enthält die Far-Field-Box. Darunter
 stehen nur noch *Edit/Duplicate/Delete Selected*, *Variables…* und
 *Ports / Dumps…* (Ctrl+Shift+D) — dieselben Befehle wie im Rechtsklick-Menü des
 Projektbaums.
+
+**Große PCB-Layouts:** Gerber-/KiCad-Importer filtern Kupferflächen mit
+Löchern über vorbereitete GEOS-Prädikate deutlich schneller; ODB++
+Standard-Rundsymbole werden als 24-Eck statt 96-Eck tesselliert und komplexe
+bzw. stark fragmentierte Kupferlagen automatisch als ein Mesh-Primitive
+ausgegeben (siehe §5.13).
 
 **Hohlkörper.** *Cylindrical Shell…* und *Spherical Shell…* erzeugen offene
 Röhren bzw. Kugelschalen (`AddCylindricalShell` / `AddSphericalShell`).
@@ -1119,6 +1146,87 @@ Kurz zusammengefasst:
 Phase 3 (Mehrvariablen-Optimierung, `StudySpec`, Zielfunktionen aus S-Parametern
 und NF2FF) ist geplant, aber nicht implementiert.
 
+### 5.13 ODB++-Layouts importieren (optionales Add-on)
+
+ODB++ ist als **optionales, nachladbares Modul** umgesetzt; die Basis-EXE
+enthält keinen ODB++-Parser, keinen Dialog und keine Menüeinträge. Im
+Quell-Checkout wird `addons/odbpp` direkt geladen; in der installierten EXE
+liegt das Add-on unter `plugins/odbpp` neben der EXE.
+
+- **Installation:** `dist/VisualopenEMS_ODBPP_v<Version>.zip` (erzeugt mit
+  `python build_odbpp_addon.py`) über **Help → Install ODB++ add-on…**
+  installieren und neu starten, oder den ZIP-Inhalt nach
+  `<EXE-Ordner>\plugins\odbpp\` entpacken. Die Basis-EXE baut weiterhin
+  `python build_exe.py` ohne ODB++-Code.
+- **Entfernen:** VisualopenEMS schließen und `plugins\odbpp` löschen (im
+  Quell-Checkout `addons/odbpp`). Projekte mit gespeichertem `odbpp`-Abschnitt
+  bleiben lesbar; der Abschnitt wird ignoriert, solange das Add-on fehlt.
+- **Menüs (nur mit installiertem Add-on):** **File → ODB++…**,
+  **Geometry → Import → ODB++…**, **Geometry → Import → Ports from ODB++…**
+  sowie **Help → ODB++ add-on…** (öffnet in der App das Hilfethema
+  **ODB++ Import**).
+- **Eingabe:** ODB++-Produktmodell als Ordner, ZIP- oder tar/tar.gz-Archiv
+  (`matrix/matrix`, `steps/`, `symbols/`, …). Der native Python-Parser liest
+  Matrix (Lagenreihenfolge, Polarität, Drill-Spans), Step-Profil,
+  Kupfer-Features (Pads, Linien, Bögen, Surfaces, Positiv-/Negativ-Malerei,
+  Standard- und Benutzer-Symbole), Drill-Tools (`VIA`/`PLATED`/`NON_PLATED`,
+  Fertigmaße, Slots), Einheiten (`MM`/`INCH`) und Netlisten
+  (`refnet`/`cadnet`). Erzeugt werden native openEMS/CSXCAD-Primitive: Kupfer
+  pro Lage (`cu_<Layer>`), Substrat (`odbpp_substrate`), Vias/Barrels,
+  NPTH-Zylinder und Slots. Lötstoppmaske, Silk, Paste und Dokumentationslagen
+  werden im Stackup angezeigt, aber nicht als EM-Geometrie importiert.
+- **Importdialog:** erkanntes Produkt/Step und Stackup-Tabelle, Kupfer-Modus
+  (`sheet` AddPolygon, `prism` AddLinPoly oder `mesh` ein STL/Polyhedron pro
+  Lage), Board-/Kupferdicke, Substratname/εr/tanδ, Bohrungsoptionen (Vias,
+  plattierte Bohrungen, NPTH), Genauigkeit (Arc-Toleranz, Vereinfachung,
+  Min.-Fläche, Umriss-Clipping), Y-Spiegelung und automatische
+  Port-Vorschläge; **Standardwerte** setzt alles zurück.
+- **Ausschnitt und Kupferlagen:** Der Bereich **Ausschnitt / Kupferlagen**
+  erlaubt einen rechteckigen Ausschnitt (`X min/Y min/X max/Y max`) in
+  **ODB++-Originalkoordinaten** (mm, Y-up, noch nicht zentriert; der
+  Board-Umriss wird als Startwert eingetragen). Features außerhalb werden vor
+  der Geometrieerzeugung verworfen, Umriss/Kupfer/Slots zugeschnitten, der
+  Ausschnitt am Ursprung zentriert; Bohrungen zählen nur, wenn ihr Mittelpunkt
+  im Fenster liegt. Die Kupferlagen-Checkliste wählt einzelne Lagen aus
+  (mindestens eine; abgewählte Lagen werden gar nicht verarbeitet).
+  Ausgewählte Lagen behalten ihre ursprüngliche z-Position aus dem vollen
+  Stapel, das Substrat bleibt über die ganze Board-Dicke, Via-/Blind-Buried-
+  Spans folgen der Matrix. Beide Einstellungen stehen in `OdbppSpec`
+  (`cutout_bounds_mm`, `selected_copper_layers`) und werden bei Re-Import und
+  MCP wiederverwendet; Port-Vorschläge nutzen denselben Ausschnitt und
+  dieselben Lagen.
+- **Automatischer Mesh-Fallback:** Auch im Folien-/Prisma-Modus wird eine
+  Kupferlage als ein STL/Polyhedron-Mesh ausgegeben (mit Warnung im
+  Importbericht), wenn die geschätzte Triangulierung
+  `auto_mesh_threshold` (Standard `1500` Dreiecke; `0` aus) oder die
+  geschätzte Zahl getrennter Teile `auto_mesh_max_primitives` (Standard
+  `128`; `0` aus) überschreitet. Die Zusammenfassung nennt pro Lage den
+  tatsächlichen `mode`, `estimated_triangles` und `estimated_primitives`.
+- **Hintergrund / Bedienbarkeit:** Die Inspektion zeigt einen Wartecursor;
+  der eigentliche Import und die optionale Port-Suche laufen in
+  Hintergrund-Threads mit modalem Fortschrittsdialog und Logmeldungen pro
+  Lage, sodass die GUI bei großen Layouts bedienbar bleibt. Auch der
+  automatische Mesh-Bau beim Öffnen des Mesh-Viewers läuft über denselben
+  Hintergrund-Worker wie **Build Mesh** (siehe §6.2). Standard-Rundsymbole
+  werden als 24-Eck statt 96-Eck tesselliert, was Primitive und Importzeit
+  deutlich reduziert.
+- **Projekt und erneuter Import:** Quellpfad und alle Optionen stehen im
+  Projekt-JSON (`odbpp`-Abschnitt, `OdbppSpec`). Ein Re-Import ersetzt nur
+  Primitive derselben Quelle und behält manuelle Material-/Prioritäts-
+  änderungen nach Primitive-Namen; eine `GeometryFile` mit `format="odbpp"`
+  wird registriert. Im Projektbaum tragen die Kupfer-Primitive ihren
+  ursprünglichen `layer_name`; gruppierte Lagen, Standard-Zuklappung, native
+  Pfeile und Sichtbarkeits-Checkboxen stehen in §3.
+- **MCP:** `voems_geometry_import` akzeptiert `format="odbpp"` (Aliase
+  `"odb++"`, `"odb"`) und erkennt Ordner/ZIPs mit `matrix/matrix` automatisch;
+  es gelten die `OdbppSpec`-Optionen des Projekts, `dry_run=true` zeigt eine
+  Vorschau. Das Add-on muss installiert sein (bzw. im Quell-Checkout
+  `addons/odbpp` enthalten sein).
+- **Grenzen:** `STEP-REPEAT` wird nicht expandiert (Warnung, nur primärer
+  Step); Negativlagen brauchen einen Board-Umriss (Umriss minus Feature-Bild);
+  bei mehreren Steps wird der primäre mit Warnung importiert. Details und
+  Dateiliste: [`ODBPP_ADDON_DE.md`](ODBPP_ADDON_DE.md).
+
 ## 6. Simulieren
 
 1. **Build Mesh**
@@ -1187,6 +1295,42 @@ bzw. nachdem der Solver gelaufen ist:
 ![Mesh-Viewer, XY-Schnitt in der Patch-Ebene](images/mesh_viewer.png)
 
 **Mesh-Viewer, XY-Schnitt bei z = 1,6 mm.** Das Gitter erscheint als Linien, die Geometrie als Flächen: 75-mm-Board (blau), Patch mit den beiden Treppen-Fasen (orange), Port (rot), NF2FF-Box (violett gestrichelt) und Rechen-Domain (schwarz gestrichelt). Man sieht, wie die Zellen über dem Patch feiner werden und nach außen auf die maximal erlaubte Zellgröße wachsen. Der Schieber neben „Plane" legt den Schnitt, „Mesh grid" blendet das Gitter, „Cell sizes" färbt die Zellgrößen, „Overview" zeigt die 3D-Ansicht. Rechtsklick auf eine markierte Zelle öffnet die Reparatur-Aktionen aus §6.1. Der Plot nutzt die volle Tab-Breite und -Höhe (Legende im Bild); **Fit** setzt Zoom/Pan zurück, die Mesh-Zellen bleiben immer quadratisch (1:1) und die Geometrie wird nicht verzerrt, **Maximize** blendet das Log-Panel für die volle Fensterhöhe aus (Restore bzw. Tab-Wechsel stellt es wieder her), **Pop-out…** öffnet ein maximiertes eigenes Fenster. Beim **ersten** Öffnen des Mesh-Viewer-Tabs in einer Sitzung wird automatisch maximiert und eingepasst; spätere Besuche behalten das gewählte Layout. Beim Projektwechsel und beim Öffnen des Tabs wird ein mehr als 3× zu großer Alt-Zoom automatisch eingepasst; ein bewusster Zoom bleibt beim Mesh-Rebuild erhalten. Ist der Mesh-Viewer-Tab beim Laden eines Presets oder Projekts bereits offen, wird das neue Mesh sofort geladen bzw. gebaut; sonst passiert das beim nächsten Öffnen des Tabs.
+
+Beim automatischen Mesh-Neuaufbau (Öffnen/Aktualisieren des Mesh-Viewers mit
+veraltetem Mesh) läuft die echte easyMesh-Berechnung über denselben
+Hintergrund-Worker wie **Build Mesh** statt synchron im GUI-Thread; das Log
+zeigt „Building mesh in the background“, eine aktive Objekt-Hervorhebung wird
+danach wieder fokussiert, und Fehler erscheinen im Log und im Tab **Mesh
+Report**. So bleibt die Oberfläche auch bei großen PCB-Layouts bedienbar.
+
+### 6.3 3D Design
+
+Der Tab **3D Design** ist eine schreibgeschützte 3D-Inspektion des aktuellen
+Projekts (VTK, ohne Feld-/Slice-/Playback-Steuerung). Er folgt dem Projekt
+automatisch; Änderungen an Geometrie, Ports, NF2FF oder Materialien erscheinen,
+sobald der Baum aktualisiert.
+
+- **Szene:** **Geometry** (Boxen, Zylinder, Kugeln, Polygone, importierte
+  STL-Meshes; pro Objekt Farbe/Transparenz/Sichtbarkeit aus dem Projekt sowie
+  die Sichtbarkeits-Checkboxen der Geometrie-Gruppen aus dem Projektbaum),
+  **Opacity** (global), **Mesh edges**, **Domain box**, **Ports** (aktive rot,
+  inaktive grau) und **NF2FF box** (violett).
+- **Mesh edges (Standard: aus):** Im normalen 3D-Design werden
+  Dreiecks-/Tessellierungskanten der Oberflächen ausgeblendet, sodass
+  Kupferflächen, Pours und importierte Netze als zusammenhängende, glatte
+  Körper erscheinen (keine sichtbaren Linien zwischen den Segmenten). Die
+  Option lässt sich im Scene-Panel über **Mesh edges** oder per Rechtsklick im
+  Kontextmenü über **Mesh edges (triangle lines)** einblenden; die
+  Pop-out-Ansicht übernimmt den Zustand. Der **High-contrast**-Modus
+  (Rechtsklick → **High contrast objects**) zeichnet weiterhin seine helle
+  Umrandung.
+- **Auswahl:** Eine Prim-/Port-Zeile im Projektbaum umrandet das Objekt hier
+  und im Mesh-Viewer gelb; ein zweiter Klick auf die Zeile schaltet die
+  Hervorhebung um. Gruppen-Überschriften heben kein Einzelobjekt hervor.
+- **Ansichten/Werkzeuge:** View-Combo (isometrisch/Achsen), **Fit**,
+  **Pop out** und **AppCSXCAD** (wenn ein CSX gebaut ist); das
+  Rechtsklick-Menü enthält Achsen/Lineal, Koordinatenoptionen, Tape-Maß und
+  High-Contrast.
 
 ---
 
@@ -1550,8 +1694,40 @@ Jeder Viewer (S-Params, Antenna, Field Viewer) exportiert **PNG**.
 | S-Parameter | CSV / ASCII | raus | Excel, MATLAB, Skripte |
 | E/H-Feldvolumen | VTK `.vtr` + `.pvd` | raus | ParaView |
 | Vollmodell (CSX) | CSX XML | raus | AppCSXCAD |
+| PCB-Layout | ODB++-Produktmodell (Ordner/ZIP/tar) | rein | openEMS-Primitive (optionales ODB++-Add-on) |
+| CAD-Paket | Solidcraft-Handoff-Paket | rein | openEMS-Primitive/Ports (Solidcraft Import) |
 
-### 12.9 Grenzen
+### 12.9 Solidcraft — CAD nach openEMS
+
+**Geometry → Import → Solidcraft Package…** liest ein Handoff-Paket aus
+Solidcraft: `solidcraft_openems.json` plus **eine STL pro Body**, einen
+**Exchange-Snapshot** (Schema 1) oder ein **STEP**-File. Das Manifest trägt
+die EM-Semantik: Materialrollen, Ports, Frequenz, Ränder und Mesh-Hinweise.
+Der Dialog zeigt Bodies/Materialien/Ports und bietet **Merge**,
+**Replace geometry** und **Replace all** sowie eine wiederverwendbare
+Zuordnung Solidcraft-Material → VisualopenEMS-Material (pro Projekt und
+global gespeichert); ein Re-Import ersetzt nur die
+Bodies/Ports desselben Pakets. Dielektrika ohne εr/tanδ werden abgelehnt,
+nicht geraten. Für Box/Zylinder/Kugel/Polygon überträgt
+`geometry.mode = "primitive"` die CSX-Parameter **ohne STL**; auch ein
+Snapshot-Body aus genau einem solchen Feature (inkl. einfachem
+Extrude-Polygon) wird exakt als Primitive importiert.
+**File → Export Solidcraft Package…** ist der Rückweg (parametrisches
+Manifest + `solidcraft_build.json` mit benannten `parameters.add`-Maßen).
+Details und das Paketformat:
+[`SOLIDCRAFT_IMPORT_DE.md`](SOLIDCRAFT_IMPORT_DE.md). Pakete
+erzeugt `tools/solidcraft_export.py` (Snapshot, STEP oder STL pro Body).
+`tools/solidcraft_sweep.py` variiert benannte Parameter eines
+Snapshot-Pakets, importiert jeden Punkt und sammelt S-Parameter, CSV und
+Plots; ohne `--run` wird nur geplant, mit `--resume` werden fertige Punkte
+übersprungen. Im Importdialog listet der Tab **Ports** die Snapshot-Flächen:
+eine Fläche wird zu einem Lumped-/MSL-/Hohlleiter-Vorschlag, zwei Flächen zu
+einem Lumped-Port zwischen ihren Mittelpunkten. Ports lassen sich auch im
+Solidcraft-Design speichern: als `com.visualopenems.ports`-Metadaten, als
+`PORT_*`-Marker oder über das native Plugin **VisualopenEMS Ports**; der
+Exporter löst sie beim Snapshot-Export auf.
+
+### 12.10 Grenzen
 
 - **STEP transportiert nur Geometrie** — keine Materialien, Ports oder
   Randbedingungen. Diese in CST über die erhaltenen Objektnamen zuweisen.

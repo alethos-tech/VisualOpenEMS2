@@ -279,6 +279,7 @@ def asset_checks(version: str, failures: list[str]) -> None:
         DIST / f"VisualopenEMS_Help_v{version}.zip",
         DIST / f"VisualopenEMS_Tutorials_v{version}.zip",
         DIST / f"VisualopenEMS_AI_v{version}.zip",
+        DIST / f"VisualopenEMS_ODBPP_v{version}.zip",
         DIST / "SHA256SUMS.txt",
     ]
     for path in expected:

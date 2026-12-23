@@ -1,0 +1,25 @@
+{
+  "format": "visualopenems-ports-v1",
+  "units": "mm",
+  "ports": [
+    {
+      "name": "p1",
+      "type": "lumped",
+      "faces": [
+        {"body": "Plate", "name": "F1:+z"},
+        {"body": "Plate", "name": "F1:-z"}
+      ],
+      "resistance": 50.0,
+      "excite": true
+    },
+    {
+      "name": "p2",
+      "type": "msl",
+      "faces": [{"body": "Trace", "name": "F2:+x"}],
+      "prop_direction": "x",
+      "exc_direction": "z",
+      "resistance": 50.0,
+      "excite": false
+    }
+  ]
+}

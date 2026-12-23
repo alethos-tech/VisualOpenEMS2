@@ -30,22 +30,26 @@ class KiCadPortsDialog(QDialog):
         self,
         parent: QWidget | None = None,
         candidates: list[PortCandidate] | None = None,
+        *,
+        title: str = "KiCad Port-Vorschläge",
+        intro: str = "",
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("KiCad Port-Vorschläge")
+        self.setWindowTitle(title)
         self.resize(980, 520)
         self._candidates = [copy.deepcopy(c) for c in (candidates or [])]
         self._result: list[PortCandidate] = []
         self._rows: list[dict] = []
 
         outer = QVBoxLayout(self)
-        intro = QLabel(
-            "Aus KiCad-Netzen, Pads und Tracks abgeleitete Ports. "
+        intro_label = QLabel(
+            intro
+            or "Aus KiCad-Netzen, Pads und Tracks abgeleitete Ports. "
             "Abwählen, umbenennen oder Typ ändern; Ports werden erst nach "
             "OK in das Projekt übernommen."
         )
-        intro.setWordWrap(True)
-        outer.addWidget(intro)
+        intro_label.setWordWrap(True)
+        outer.addWidget(intro_label)
 
         self.tbl = QTableWidget(0, 9)
         self.tbl.setHorizontalHeaderLabels(

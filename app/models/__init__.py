@@ -7,6 +7,7 @@ from app.models.project import (
     GerberSpec,
     KiCadSpec,
     MaterialDef,
+    OdbppSpec,
     MeshSpec,
     NF2FFDef,
     PortDef,
@@ -28,6 +29,7 @@ __all__ = [
     "GeometryFile",
     "GerberSpec",
     "KiCadSpec",
+    "OdbppSpec",
     "CstSpec",
     "SweepSpec",
 ]

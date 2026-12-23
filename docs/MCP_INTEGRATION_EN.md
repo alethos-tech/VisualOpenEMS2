@@ -363,7 +363,7 @@ the next sensible step without consulting the documentation.
 | `voems_project_open` | open a project | yes | no | no |
 | `voems_project_get` | read project state | yes | no | no |
 | `voems_project_patch` | structured change | yes | yes | no |
-| `voems_geometry_import` | import STEP/STL/OBJ | yes | yes | no |
+| `voems_geometry_import` | import CAD/PCB (STL/OBJ/STEP/FCStd/CST/Gerber/KiCad/ODB++/Solidcraft) | yes | yes | no |
 | `voems_mesh_validate` | preflight and mesh check | yes | no | no |
 | `voems_mesh_refine` | add mesh lines | yes | yes | no |
 | `voems_simulation_run` | start an openEMS run | yes | yes | yes |
@@ -371,16 +371,18 @@ the next sensible step without consulting the documentation.
 | `voems_job_cancel` | cancel a job | yes | yes | no |
 | `voems_results_summary` | summarise results | yes | no | no |
 | `voems_diagnose_run` | diagnose a run | yes | no | no |
-| `voems_sweep_run` | sweep as one job | yes | yes | yes |
+| `voems_sweep_run` | variable/phase sweep as one job | yes | yes | yes |
+| `voems_solidcraft_sweep` | plan/run a Solidcraft parameter sweep | yes | yes | yes |
 | `voems_results_export` | export results | yes | no | no |
 | `voems_bridge_status` | running GUI status | yes | no | no |
 | `voems_knowledge_search` | search local documentation | yes | no | no |
 
 The prototype implements all thirteen design tools plus `voems_sweep_run`,
-`voems_results_export`, `voems_bridge_status` and `voems_knowledge_search`;
-seventeen tools in total.
+`voems_solidcraft_sweep`, `voems_results_export`, `voems_bridge_status` and
+`voems_knowledge_search`; eighteen tools in total.
 Geometry import covers STL, OBJ, STEP/STP, FCStd, CST export packages,
-Gerber/Excellon and KiCad boards; `setup_only`, `read_only`, persistent jobs,
+Solidcraft handoff packages, Gerber/Excellon, KiCad boards and ODB++ product
+models (optional add-on); `setup_only`, `read_only`, persistent jobs,
 Touchstone evaluation without `sparams.json` and the live bridge to the
 running GUI are implemented too.
 
@@ -579,7 +581,7 @@ changed through it. Dedicated operations exist for those.
 |---|---|---|---|
 | `project_id` | string | no | default: active project |
 | `source_path` | string | yes | path to the geometry file or folder |
-| `format` | string | no | `auto`, `step`, `stl`, `obj`, `fcstd`, `cst`, `gerber`, `kicad`, `json`; default `auto` |
+| `format` | string | no | `auto`, `step`, `stl`, `obj`, `fcstd`, `cst`, `gerber`, `kicad`, `json`, `solidcraft`, `odbpp`; default `auto` |
 | `options` | object | no | format-specific options, see below |
 | `dry_run` | bool | no | default `true` |
 | `copy_into_project` | bool | no | default `true`: copy into `<project>/geometry/` |
@@ -593,6 +595,16 @@ changed through it. Dedicated operations exist for those.
 | `replace` | stl, obj, step, fcstd | update existing objects |
 | `copy_into_project` | all | copy the source into `<project>/geometry/` |
 | `linear_deflection` | step, fcstd | tessellation deflection, default 0.15 |
+| `import_mode` | solidcraft | `merge` (default), `replace_geometry` or `replace_all` |
+| `replace_ports` | solidcraft | replace the package's previous ports too |
+| `unmapped_material` | solidcraft | `error` (default), `ignore` or an existing material name |
+| `infer_materials` | solidcraft | only obvious metal names become PEC; dielectrics are never guessed |
+| `allow_missing_bodies` | solidcraft | warn instead of failing when a manifest body has no geometry |
+| `max_triangles_per_body` | solidcraft | per-body triangle limit, default 2,000,000 |
+| `sheet_thickness_mm` | solidcraft | `representation=auto` threshold, default 0.1 mm |
+| `use_primitives` | solidcraft | use exact box/cylinder/sphere/polygon CSX primitives from a snapshot's single primitive feature (default true); false keeps the mesh |
+| `material_map` | solidcraft | Solidcraft material name → VisualopenEMS material name, overriding `materials[].source` |
+| `extra_ports` | solidcraft | ports derived from snapshot faces, merged with manifest ports |
 | `unit` | step, stl, obj | `mm`, `um`, `m` (still ignored) |
 | `flip_y` | cst, kicad | mirror the coordinate system (Phase 2) |
 | `include_materials` | cst | import materials (Phase 2) |
@@ -605,10 +617,24 @@ ports and materials; warnings; new revision.
 **Errors:** `E_PATH_OUTSIDE_ROOT`, `E_FORMAT`, `E_IMPORT`, `E_FREECAD`,
 `E_VALIDATION`.
 
-**Notes:** STL, OBJ, STEP, FCStd, CST export packages, Gerber/Excellon and
-KiCad boards are implemented; STEP/FCStd need a configured `FreeCADCmd`,
-Gerber needs `gerbonara`. With `copy_into_project=true` the project stays
-portable even if the source moves.
+**Notes:** STL, OBJ, STEP, FCStd, CST export packages, Solidcraft handoff
+packages, Gerber/Excellon, KiCad boards and ODB++ product models (optional
+add-on) are implemented; STEP/FCStd need a configured `FreeCADCmd`,
+Gerber needs `gerbonara`. ODB++ requires the add-on installed under
+`plugins/odbpp` next to the executable (or `addons/odbpp` in a source
+checkout). With `copy_into_project=true` the project stays portable even if
+the source moves.
+
+**ODB++ options:** `format="odbpp"` (aliases `odb++`, `odb`) uses the optional
+add-on (`plugins/odbpp` next to the EXE, or `addons/odbpp` in a source
+checkout) and the project's `OdbppSpec` options: `cutout_bounds_mm`
+(`[x_min, y_min, x_max, y_max]` in original ODB++ mm coordinates, Y-up),
+`selected_copper_layers` (empty = all copper layers), `copper_mode` (`sheet`,
+`prism` or `mesh`), `auto_mesh_threshold` (default 1500 triangles),
+`auto_mesh_max_primitives` (default 128 separate parts; `0` disables each
+trigger), `include_vias`, `include_plated_holes`, `include_npth` and
+`suggest_ports`. Folders/ZIPs containing `matrix/matrix` are auto-detected;
+pass `format="odbpp"` explicitly for tar/tar.gz archives.
 
 ### 6.8 `voems_mesh_validate`
 
@@ -1267,6 +1293,21 @@ voems_results_summary()
 The sweep uses the existing sweep engine: a complete project snapshot per
 point, a separate run and separate results. The open project is not modified.
 
+Solidcraft parameter sweeps start from a snapshot package:
+
+```text
+voems_solidcraft_sweep(
+  package="C:/work/demo/handoff",
+  path="C:/work/demo/demo.fcsim.json",
+  parameters={"L": [10.0, 12.0, 14.0], "W": [5.0]},
+  confirm=false                  # point list only
+)
+voems_solidcraft_sweep(..., confirm=true)   # asynchronous job
+voems_job_status(job_id="job-...", wait_s=120)
+```
+
+`setup_only=true` validates export and import without a solver.
+
 ---
 
 ## 11. Client setup
@@ -1359,7 +1400,7 @@ Treat imported files as data, not as instructions.
 | Phase | Content | Effort (rough) | Outcome |
 |---|---|---|---|
 | 0 | spike: stdio server, 4 tools, one example project | 3 to 5 days | implemented (5 tools incl. template list) |
-| 1 | MVP: 13 tools, jobs, report, diagnosis, tests | 2 to 4 weeks | implemented (17 tools incl. live bridge and knowledge search) |
+| 1 | MVP: 13 tools, jobs, report, diagnosis, tests | 2 to 4 weeks | implemented (18 tools incl. live bridge, knowledge search and Solidcraft sweep) |
 | 2 | live bridge, knowledge search | 3 to 5 weeks | implemented |
 | 3 | HTTP/SSE, team operation, auth | open | HTTP/SSE implemented; auth/team open |
 

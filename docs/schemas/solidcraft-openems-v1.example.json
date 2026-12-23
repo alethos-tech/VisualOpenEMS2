@@ -1,0 +1,130 @@
+{
+  "format": "solidcraft-openems-v1",
+  "schema_version": 1,
+  "source": {
+    "design": "examples/solidcraft/msl_line.sc",
+    "revision": "example-revision",
+    "solidcraft_version": "0.53.0",
+    "snapshot_schema": 1,
+    "exported_at": "2026-12-13T12:00:00Z",
+    "import_id": "msl-line-001"
+  },
+  "units": {
+    "geometry": "mm",
+    "frequency": "Hz"
+  },
+  "parameters": {
+    "length": 40.0,
+    "width": 3.0,
+    "substrate_h": 1.6
+  },
+  "materials": [
+    {
+      "name": "PEC",
+      "source": ["Aluminum", "Copper"],
+      "kind": "pec",
+      "priority": 10,
+      "color": [0.8, 0.8, 0.8, 1.0]
+    },
+    {
+      "name": "FR4",
+      "source": ["FR4", "FR-4"],
+      "kind": "dielectric",
+      "epsilon": 4.4,
+      "permeability": 1.0,
+      "kappa": 0.0,
+      "tand": 0.02,
+      "priority": 5,
+      "color": [0.2, 0.6, 0.3, 1.0]
+    }
+  ],
+  "geometry": {
+    "mode": "stl",
+    "tessellation": {
+      "quality": "fine",
+      "chord_mm": 0.05
+    }
+  },
+  "bodies": [
+    {
+      "name": "Trace",
+      "material": "PEC",
+      "representation": "sheet",
+      "mesh": "stl/Trace.stl",
+      "priority": 10
+    },
+    {
+      "name": "Ground",
+      "material": "PEC",
+      "representation": "sheet",
+      "mesh": "stl/Ground.stl",
+      "priority": 5
+    },
+    {
+      "name": "Substrate",
+      "material": "FR4",
+      "representation": "solid",
+      "mesh": "stl/Substrate.stl",
+      "priority": 5
+    }
+  ],
+  "ports": [
+    {
+      "name": "p1",
+      "type": "msl",
+      "start": [0.0, -1.5, 1.6],
+      "stop": [10.0, 1.5, 0.0],
+      "prop_direction": "x",
+      "exc_direction": "z",
+      "resistance": 50.0,
+      "excite": true,
+      "sparam_ref_mode": "auto",
+      "source_face": "F2:side",
+      "source_body": "Trace"
+    },
+    {
+      "name": "p2",
+      "type": "msl",
+      "start": [40.0, -1.5, 1.6],
+      "stop": [30.0, 1.5, 0.0],
+      "prop_direction": "x",
+      "exc_direction": "z",
+      "resistance": 50.0,
+      "excite": false,
+      "sparam_ref_mode": "auto"
+    }
+  ],
+  "frequency": {
+    "start_hz": 1000000000,
+    "stop_hz": 4000000000,
+    "target_hz": 2400000000
+  },
+  "boundaries": {
+    "xmin": "PML",
+    "xmax": "PML",
+    "ymin": "PML",
+    "ymax": "PML",
+    "zmin": "PEC",
+    "zmax": "PML",
+    "pml_size": 8,
+    "air_margin_mm": ["auto", "auto", "auto", "auto", 0.0, "auto"]
+  },
+  "mesh": {
+    "preset": "high",
+    "min_cellsize_mm": 0.2,
+    "cells_per_wavelength": 20.0,
+    "target_frequency_hz": 2400000000
+  },
+  "options": {
+    "import_mode": "merge",
+    "replace_ports": false,
+    "unmapped_material": "error",
+    "infer_materials": false,
+    "allow_missing_bodies": false,
+    "require_excitation": true,
+    "max_triangles_per_body": 2000000,
+    "sheet_thickness_mm": 0.1,
+    "copy_geometry_into_project": true
+  },
+  "warnings": []
+}

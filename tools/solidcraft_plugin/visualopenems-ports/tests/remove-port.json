@@ -1,0 +1,10 @@
+{
+  "entry": "remove-port",
+  "design": "ports-design.sc",
+  "params": {"name": "p1"},
+  "expect": {
+    "reply": {
+      "result": {"removed": 1}
+    }
+  }
+}

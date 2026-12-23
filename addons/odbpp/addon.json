@@ -1,0 +1,7 @@
+{
+  "id": "visualopenems.odbpp",
+  "name": "VisualopenEMS ODB++ Interface",
+  "version": "0.24.4",
+  "min_app_version": "0.24.4",
+  "description": "Native ODB++ product-model import (matrix, profile, copper features, drill tools, netlists) as openEMS primitives with automatic port suggestions."
+}
