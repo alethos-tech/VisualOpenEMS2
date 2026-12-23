@@ -83,7 +83,7 @@ def _positive_percentile(arr, percentile: float = 1.0) -> float | None:
     table over dozens of decades — that is what made slices look one-coloured.
     """
     import numpy as np
-    from vtk.util import numpy_support as ns
+    from vtkmodules.util import numpy_support as ns
 
     values = np.asarray(ns.vtk_to_numpy(arr), dtype=float).ravel()
     values = values[np.isfinite(values) & (values > 0)]
@@ -502,12 +502,14 @@ def style_axes_triad(
 
 
 def _vtk():
-    """Import vtk lazily (heavy) and make the render backend available."""
-    import vtk
-    import vtkmodules.vtkRenderingOpenGL2  # noqa: F401 — register OpenGL factory
-    import vtkmodules.vtkInteractionStyle  # noqa: F401
-    import vtkmodules.vtkRenderingFreeType  # noqa: F401
+    """Load the light VTK set (not all of VTK) and make the render backend available.
 
+    A full ``import vtk`` loads every VTK DLL and froze the GUI for minutes on
+    Windows; see ``app/vtk_lite.py``.
+    """
+    from app.vtk_lite import load
+
+    vtk = load()
     install_vtk_output_window(vtk)
     return vtk
 
@@ -2038,7 +2040,7 @@ class VtkFieldViewer(QWidget):
     def _stl_polydata(vtk, pr: dict, scale: float):
         """Triangle mesh from ``kind=stl`` (npy triangle array or stl/obj file)."""
         import numpy as np
-        from vtk.util import numpy_support as ns
+        from vtkmodules.util import numpy_support as ns
 
         path = str(pr.get("path") or pr.get("mesh_path") or "")
         stl_path = str(pr.get("stl_path") or "")
@@ -3925,7 +3927,7 @@ class VtkFieldViewer(QWidget):
         if not name or not self._series:
             return 0.0
         import numpy as np
-        from vtk.util import numpy_support as ns
+        from vtkmodules.util import numpy_support as ns
 
         vtk = getattr(self, "_vtk", None) or _vtk()
         files = list(self._series)
@@ -4017,7 +4019,7 @@ class VtkFieldViewer(QWidget):
     def _make_vector_actor(self, vtk, data, rep: str, lut):
         """Arrow glyphs for the current representation (ParaView "Glyph")."""
         import numpy as np
-        from vtk.util import numpy_support as ns
+        from vtkmodules.util import numpy_support as ns
 
         name = self._vector_array_name()
         poly = self._vector_input(vtk, data, rep)
@@ -4208,10 +4210,10 @@ class VtkFieldViewer(QWidget):
             )
         )
         try:
-            self._renderer.RemoveActor2D(self._title_actor)
+            self._renderer.RemoveViewProp(self._title_actor)
         except Exception:  # noqa: BLE001
             pass
-        self._renderer.AddActor2D(self._title_actor)
+        self._renderer.AddViewProp(self._title_actor)
         if bool(opts.get("left")):
             bar.SetTitle("")
             self._title_actor.SetInput(text)
@@ -4469,7 +4471,7 @@ class VtkFieldViewer(QWidget):
             scalar_name = name
             speed_range = None
             if opts["color_mode"] == "speed":
-                from vtk.util import numpy_support as ns
+                from vtkmodules.util import numpy_support as ns
 
                 arr = traced.GetPointData().GetArray(vec_name)
                 if arr is not None:
@@ -4612,7 +4614,7 @@ class VtkFieldViewer(QWidget):
                 self._renderer.AddActor(sa)
         if mapper is not None and name:
             # also explains the arrow colours while the field plot is hidden
-            self._renderer.AddActor2D(
+            self._renderer.AddViewProp(
                 self._apply_bar_title(self._make_scalar_bar(vtk, lut, name, self._field_unit))
             )
 
@@ -4830,7 +4832,7 @@ class VtkFieldViewer(QWidget):
         if not name:
             return ""
         import numpy as np
-        from vtk.util import numpy_support as ns
+        from vtkmodules.util import numpy_support as ns
 
         vtk = getattr(self, "_vtk", None) or _vtk()
 
@@ -4924,7 +4926,7 @@ class VtkFieldViewer(QWidget):
     def _image_to_rgb(image):
         """``vtkImageData`` (RGB) -> top-down, even-sized uint8 ``(h, w, 3)``."""
         import numpy as np
-        from vtk.util import numpy_support as ns
+        from vtkmodules.util import numpy_support as ns
 
         w, h, _ = image.GetDimensions()
         arr = ns.vtk_to_numpy(image.GetPointData().GetScalars()).reshape(h, w, -1)
