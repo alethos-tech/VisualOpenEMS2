@@ -53,6 +53,8 @@ def compute_sparams_from_ports(
         return out
 
     waves: list[tuple[int, str, np.ndarray, np.ndarray]] = []
+    #: Wave impedances of the 2-D mode-solver ports, for power normalisation.
+    mode_port_z: dict[int, np.ndarray] = {}
     for idx, (port_def, pobj) in enumerate(port_objects, start=1):
         name = getattr(port_def, "name", None) or f"port_{getattr(pobj, 'number', idx)}"
         _ref = ref_impedance
@@ -79,6 +81,10 @@ def compute_sparams_from_ports(
                 f"|uf_ref|max={np.max(np.abs(uf_ref)):.3e}{_ref_txt}"
             )
             waves.append((idx, name, uf_inc, uf_ref))
+            if str(getattr(port_def, "type", "")) == "waveguide" and _ref is None:
+                mode_port_z[idx] = np.broadcast_to(
+                    np.asarray(pobj.Z_ref, dtype=complex), freqs.shape
+                )
         except Exception as e:  # noqa: BLE001
             print(f"ERROR: CalcPort failed for port {name}: {e}")
             out[f"S_{name}"] = np.full(len(freqs), np.nan, dtype=complex)
@@ -98,6 +104,11 @@ def compute_sparams_from_ports(
                 print(f"S-param column measured for excitation at port {exc_name} (S*n{exc_col})")
             for idx, name, _uf_inc, uf_ref in waves:
                 s = uf_ref / exc_inc
+                if idx != exc_idx and idx in mode_port_z and exc_idx in mode_port_z:
+                    # Power waves: two mode-solver ports of different cross-
+                    # section have different wave impedances, so the voltage
+                    # ratio alone is not S21 (CST normalises the same way).
+                    s = s * np.sqrt(mode_port_z[exc_idx] / mode_port_z[idx])
                 out[f"S{idx}{exc_col}"] = s
                 out[f"S_{name}"] = s
                 if not np.any(np.isfinite(s)):

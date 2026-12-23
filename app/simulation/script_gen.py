@@ -887,6 +887,27 @@ def main() -> int:
                     f"circ_waveguide port '{port.name}': 'reverse' is ignored "
                     "(its mode direction comes from the Direction field)"
                 )
+        elif port.type == "waveguide":
+            # CST-style port: a 2-D eigenmode solve of the port face (all the
+            # geometry is in CSX by now) writes the mode files openEMS feeds.
+            from app.simulation.wg_modes import add_mode_solver_port
+
+            b_start, b_stop = port.oriented(start, stop)
+            pobj = add_mode_solver_port(
+                FDTD,
+                CSX,
+                port,
+                idx,
+                b_start,
+                b_stop,
+                float(project.mesh.unit_to_meters()),
+                float(project.mesh.start_frequency),
+                float(project.mesh.stop_frequency),
+                WORK_DIR / "port_modes",
+                excite=1.0 if port.excite_port else 0.0,
+                **_excitation_kwargs(port),
+            )
+            port_objects.append((port, pobj))
         else:
             print("Unsupported port type:", port.type)
 

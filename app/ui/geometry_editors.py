@@ -430,6 +430,26 @@ class PortDialog(_NarrowDialog):
             "Waveguide TE mode. Rectangular: TE10 is the single-mode\n"
             "fundamental; circular: TE11 is the fundamental."
         )
+        self.spn_wg_mode_no = spin_box()
+        self.spn_wg_mode_no.setRange(1, 20)
+        self.spn_wg_mode_no.setValue(int(self._options.get("wg_mode_index", 1) or 1))
+        self.spn_wg_mode_no.setToolTip(
+            "Waveguide (2-D mode solver) only: which mode to excite and measure,\n"
+            "counted in order of cut-off frequency over TE and TM modes\n"
+            "(1 = the fundamental). The run log and port_modes/<port>_modes.png\n"
+            "list every mode with its cut-off, like CST's port mode overview."
+        )
+        self.spn_wg_cell = double_spin_box()
+        self.spn_wg_cell.setRange(0.0, 1000.0)
+        self.spn_wg_cell.setDecimals(4)
+        self.spn_wg_cell.setSpecialValueText("auto")
+        self.spn_wg_cell.setValue(float(self._options.get("wg_solver_cell", 0.0) or 0.0))
+        self.spn_wg_cell.setToolTip(
+            "Waveguide (2-D mode solver) only: cell size of the 2-D solver grid\n"
+            "on the port face, in drawing units. 'auto' = about 40 000 cells on\n"
+            "the face. Independent of the FDTD mesh: use it to resolve a thin\n"
+            "slot or a fine detail of the opening."
+        )
         self.cmb_width = QComboBox()
         for label, value in (
             ("Line (no width)", "line"),
@@ -517,6 +537,8 @@ class PortDialog(_NarrowDialog):
         form.addRow("CPW gap", self.spn_cpw_gap)
         form.addRow("Line metal", self.cmb_port_metal)
         form.addRow("TE mode", self.cmb_wg_mode)
+        form.addRow("Mode number", self.spn_wg_mode_no)
+        form.addRow("Mode solver cell", self.spn_wg_cell)
         form.addRow("Width (lumped)", self.cmb_width)
         form.addRow("MSL line direction", self.cmb_prop)
         form.addRow("MSL substrate direction", self.cmb_exc)
@@ -631,6 +653,8 @@ class PortDialog(_NarrowDialog):
             form.setRowVisible(self.spn_cpw_gap, spec.show_cpw_gap)
             form.setRowVisible(self.cmb_port_metal, spec.show_metal)
             form.setRowVisible(self.cmb_wg_mode, spec.show_wg_mode)
+            form.setRowVisible(self.spn_wg_mode_no, spec.show_mode_solver)
+            form.setRowVisible(self.spn_wg_cell, spec.show_mode_solver)
             form.setRowVisible(self.spn_r, spec.show_resistance)
             form.setRowVisible(self.cmb_dir, spec.show_direction)
             form.setRowVisible(self.cmb_width, spec.show_lumped_width)
@@ -712,6 +736,10 @@ class PortDialog(_NarrowDialog):
         ) = vals
         name = self.ed_name.text().strip() or "in1"
         ptype = self.cmb_type.currentText()
+        options = dict(self._options)
+        if ptype == "waveguide":
+            options["wg_mode_index"] = int(self.spn_wg_mode_no.value())
+            options["wg_solver_cell"] = float(self.spn_wg_cell.value())
         coax_dielectric = self.cmb_coax_dielectric.currentText().strip()
         if coax_dielectric in ("(air)", "air"):
             coax_dielectric = ""
@@ -780,7 +808,7 @@ class PortDialog(_NarrowDialog):
             strip_height=strip_height,
             cpw_gap=cpw_gap,
             expressions=expressions,
-            options=dict(self._options),
+            options=options,
         )
         error = validate_port(self.result_port)
         if error and bool(self.result_port.active):

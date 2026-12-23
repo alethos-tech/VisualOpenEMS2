@@ -118,7 +118,8 @@ class AppSettings:
     antenna_3d_quality: str = "balanced"
 
     # --- Port defaults (Settings dialog + FreeCAD import fallbacks) ---
-    default_port_type: str = "lumped"  # lumped | msl | rect_waveguide | circ_waveguide
+    #: lumped | msl | rect_waveguide | circ_waveguide | waveguide (2-D mode solver)
+    default_port_type: str = "lumped"
     default_port_resistance: float = 50.0  # Ohm
     default_port_excite: bool = True  # first / only port typically excited
     default_port_mesh_dirs: str = "xyz"  # xyz | xy | xz | yz | x | y | z | ""

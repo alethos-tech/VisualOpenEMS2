@@ -108,6 +108,15 @@ def extra_port_coordinates(port) -> dict[str, list[float]]:
                 half = 0.5 * abs(end - start[gi])
                 add(gi, center - half - gap)
                 add(gi, center + half + gap)
+        elif kind == "waveguide":
+            # The 2-D mode solver (app.simulation.wg_modes) records the walls of
+            # the opening it found in the port face; without lines on them the
+            # FDTD guide is staircased and no longer matches the solved mode.
+            lines = getattr(port, "_wg_opening_lines", None) or {}
+            for axis_name, values in lines.items():
+                if axis_name in ("x", "y", "z"):
+                    for value in values:
+                        add("xyz".index(axis_name), float(value))
     except (TypeError, ValueError):
         return out
     return out

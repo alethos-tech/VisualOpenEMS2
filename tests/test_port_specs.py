@@ -30,6 +30,7 @@ def test_registry_covers_all_types_and_ui_order() -> None:
         "stripline",
         "cpw",
         "curve",
+        "waveguide",
     )
     assert "probe" not in UI_PORT_TYPES
     assert get_spec("lumped").method == "AddLumpedPort"

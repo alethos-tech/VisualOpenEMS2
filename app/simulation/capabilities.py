@@ -166,7 +166,14 @@ class EngineCapabilities:
         )
 
     def supports_port(self, port_type: str) -> bool:
-        method = PORT_METHODS.get(str(port_type or "").strip().lower())
+        kind = str(port_type or "").strip().lower()
+        method = PORT_METHODS.get(kind)
+        if kind == "waveguide":
+            # AddWaveGuidePort exists in 0.36 too, but only 0.37 takes the
+            # mode files the 2-D mode solver writes; AddCoaxialPort marks 0.37.
+            return bool(
+                method in self.fdtd_methods and "AddCoaxialPort" in self.fdtd_methods
+            )
         return bool(method and method in self.fdtd_methods)
 
     def supports_primitive(self, kind: str) -> bool:
