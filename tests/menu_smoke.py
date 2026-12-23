@@ -114,7 +114,7 @@ def test_menu_structure_and_shortcuts() -> None:
     if w._odbpp_addon_available:
         expected_import.append("ODB++\u2026")
     expected_import += [
-        "CST Studio Package\u2026",
+        "CST Studio (.cst / Package)\u2026",
         "Solidcraft Package\u2026",
         "",
         "FreeCAD\u2026",
@@ -157,7 +157,7 @@ def test_menu_structure_and_shortcuts() -> None:
         "Field Dump\u2026",
     ], _labels(add)
     imp = _submenu(geom, "Import")
-    assert _find(imp, "CST Studio Package\u2026") is not None
+    assert _find(imp, "CST Studio (.cst / Package)\u2026") is not None
     assert _find(imp, "Gerber/Excellon\u2026") is not None
     assert _find(imp, "KiCad PCB\u2026") is not None
     assert _find(imp, "Ports from KiCad nets\u2026") is not None
