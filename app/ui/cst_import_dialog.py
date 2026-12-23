@@ -1,8 +1,9 @@
-"""CST Studio export-package import dialog (Variant A).
+"""CST Studio import dialog: export package (Variant A) or native ``.cst`` (Variant B).
 
-The package is inspected before this dialog opens.  The dialog shows what was
-found and lets the user choose which parts to merge into the project.  It does
-not parse CST's native ``.cst`` format.
+The source is inspected before this dialog opens.  The dialog shows what was
+found and lets the user choose which parts to merge into the project.  For a
+native ``.cst`` project an extra tab lists every value with its provenance: read
+from the file, assumed, missing from the file, or not taken over.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import copy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -44,6 +46,15 @@ def _fmt_freq(hz: float) -> str:
     if value >= 1e3:
         return f"{value / 1e3:g} kHz"
     return f"{value:g} Hz"
+
+
+#: Status of a native-.cst fact -> (label, colour)
+_FACT_STATUS = {
+    "read": ("read", None),
+    "assumed": ("assumed", QColor("#b35c00")),
+    "missing": ("not in file", QColor("#777777")),
+    "ignored": ("not taken over", QColor("#b00020")),
+}
 
 
 def _fmt_vec(values) -> str:
@@ -80,12 +91,22 @@ class CstImportDialog(QDialog):
 
         outer = QVBoxLayout(self)
 
-        intro = QLabel(
-            "Importiert ein CST-Exportpaket (manifest.json + eine STL pro "
-            "Solid). Das native .cst-Projekt wird nicht geparst. Nicht "
-            "unterstützte CST-Konstrukte werden in der Warnungsliste genannt "
-            "und nicht stillschweigend angenähert."
-        )
+        if self._inspection.is_native:
+            intro_text = (
+                "Native CST project (.cst): the history, ports, units, frequency, "
+                "boundaries and mesh settings were read directly from the file, and "
+                "the embedded STEP geometry was tessellated with FreeCAD. Whatever "
+                "the file does not contain was assumed; see the 'Read from .cst' "
+                "tab (orange = assumed, grey = not in file, red = not taken over)."
+            )
+        else:
+            intro_text = (
+                "Importiert ein CST-Exportpaket (manifest.json + eine STL pro "
+                "Solid) oder ein natives .cst-Projekt. Nicht unterstützte "
+                "CST-Konstrukte werden in der Warnungsliste genannt und nicht "
+                "stillschweigend angenähert."
+            )
+        intro = QLabel(intro_text)
         intro.setWordWrap(True)
         outer.addWidget(intro)
 
@@ -134,6 +155,9 @@ class CstImportDialog(QDialog):
         self.txt_warnings = QPlainTextEdit()
         self.txt_warnings.setReadOnly(True)
         self.txt_warnings.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.tbl_facts = self._make_table(["Section", "Item", "Value", "Status", "Note"])
+        if self._inspection.native_facts:
+            self.tabs.addTab(self.tbl_facts, "Read from .cst")
         self.tabs.addTab(self.tbl_objects, "Objekte")
         self.tabs.addTab(self.tbl_materials, "Materialien")
         self.tabs.addTab(self.tbl_ports, "Ports")
@@ -278,7 +302,38 @@ class CstImportDialog(QDialog):
         if not warnings:
             warnings = ["Keine Warnungen."]
         self.txt_warnings.setPlainText("\n".join(warnings))
-        self.tabs.setTabText(3, f"Warnungen ({len(ins.warnings)})")
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.txt_warnings), f"Warnungen ({len(ins.warnings)})"
+        )
+
+        facts = list(ins.native_facts or [])
+        self.tbl_facts.setRowCount(len(facts))
+        for row, fact in enumerate(facts):
+            label, colour = _FACT_STATUS.get(fact.status, (fact.status, None))
+            for col, value in enumerate(
+                [fact.group, fact.item, fact.value, label, fact.note]
+            ):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                if colour is not None:
+                    item.setForeground(colour)
+                self.tbl_facts.setItem(row, col, item)
+        if facts:
+            header = self.tbl_facts.horizontalHeader()
+            for col, mode in enumerate((
+                QHeaderView.ResizeMode.ResizeToContents,  # Section
+                QHeaderView.ResizeMode.ResizeToContents,  # Item
+                QHeaderView.ResizeMode.Stretch,  # Value
+                QHeaderView.ResizeMode.ResizeToContents,  # Status
+                QHeaderView.ResizeMode.Stretch,  # Note
+            )):
+                header.setSectionResizeMode(col, mode)
+            counts = {key: sum(1 for f in facts if f.status == key) for key in _FACT_STATUS}
+            self.tabs.setTabText(
+                self.tabs.indexOf(self.tbl_facts),
+                f"Read from .cst ({counts['read']} read, "
+                f"{counts['assumed']} assumed)",
+            )
 
     def _update_enabled(self) -> None:
         has_ports = bool(self._inspection.ports)
