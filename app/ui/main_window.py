@@ -1139,6 +1139,7 @@ class MainWindow(QMainWindow):
         # The viewer itself is the tab page: a wrapper layout could keep it at
         # its size hint and leave an empty strip around it.
         self.mesh_viewer = MeshGeometryViewer(work_dir=self.settings.work_path())
+        self.mesh_viewer.scratch_dir = self.settings.scratch_path()
         self.mesh_viewer.set_colors(getattr(self.settings, "mesh_viewer_colors", None))
         self.mesh_viewer.set_critical_threshold(
             float(getattr(self.settings, "mesh_critical_min_penalty", 1.0) or 1.0),
@@ -1560,10 +1561,40 @@ class MainWindow(QMainWindow):
         self.lbl_eta = QLabel("")
         self.lbl_eta.setVisible(False)
         self.lbl_eta.setToolTip(
-            "Estimated remaining wall-clock time, extrapolated from the "
-            "engine's current seconds/timestep and the remaining timesteps."
+            "Estimated remaining wall-clock time.\n"
+            "~ (energy): when the energy end criterion will be reached at the "
+            "current decay rate (dB per timestep, fitted to the recent energy "
+            "readings) - runs normally stop here.\n"
+            "max / <= (max TS): worst case, running all max_timesteps; shown "
+            "alone until the energy has started to decay."
         )
         self.status.addPermanentWidget(self.lbl_eta)
+        # Post-processing badge: the solver has exited but the run script is
+        # still writing S-params / field slices / NF2FF.  Results are loaded
+        # only when that finishes, so tell the user why the tabs are empty.
+        self.lbl_postproc = QLabel("")
+        self.lbl_postproc.setVisible(False)
+        self.lbl_postproc.setStyleSheet(
+            "QLabel { background: #fff3cd; color: #5c4400; "
+            "padding: 2px 8px; border-radius: 3px; }"
+        )
+        self.lbl_postproc.setToolTip(
+            "The FDTD solver has finished. The raw output is now being "
+            "post-processed:\n"
+            "  1/3  S-parameters (sparams.s1p / sparams.json)\n"
+            "  2/3  field slice images\n"
+            "  3/3  NF2FF far-field transform (3D antenna pattern)\n\n"
+            "S-parameters are shown as soon as step 1 has written the .s1p;\n"
+            "the Antenna Pattern tab is filled when NF2FF is done. NF2FF can "
+            "take several minutes for a large box or many frequencies."
+        )
+        self.status.addPermanentWidget(self.lbl_postproc)
+        self._postproc_stage: str | None = None
+        self._early_sparams_run: tuple[Path, float] | None = None
+        self._postproc_t0: float | None = None
+        self._postproc_timer = QTimer(self)
+        self._postproc_timer.setInterval(1000)
+        self._postproc_timer.timeout.connect(self._show_postproc_status)
         # Security-relevant MCP state: a red badge is visible whenever an
         # MCP client can control this window (Settings -> MCP, off by default).
         self.lbl_mcp = QLabel("")
@@ -3126,8 +3157,10 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             self._log(f"Delete mesh: clearing the viewer failed: {e}")
         work = self._project_work_dir()
-        for name in ("csx.xml", "mesh_preview.png"):
-            p = work / name
+        # the preview PNG is written to the scratch dir; older builds left it in the
+        # project folder, so clear both
+        for p in (work / "csx.xml", work / "mesh_preview.png",
+                  self.settings.scratch_path() / "mesh_preview.png"):
             try:
                 if p.exists():
                     p.unlink()
@@ -3388,6 +3421,8 @@ class MainWindow(QMainWindow):
             return  # no active session (e.g. late/duplicate poll)
         elapsed = time.monotonic() - t0
         self._run_t0 = None
+        self._early_sparams_run = None
+        self._stop_postproc_status()
         if note:
             self._log(note)
         self._log(format_run_end(elapsed))
@@ -3434,6 +3469,7 @@ class MainWindow(QMainWindow):
         self.lbl_runtime.setVisible(False)
         self.lbl_eta.setText("")
         self.lbl_eta.setVisible(False)
+        self._stop_postproc_status()
 
     def _style_engine_progress(self, failed: bool) -> None:
         """Red fill = the run stopped without reaching the energy criterion."""
@@ -3498,6 +3534,104 @@ class MainWindow(QMainWindow):
             if self._engine_progress.feed(line):
                 self._show_engine_progress()
 
+    # ----- post-processing indicator --------------------------------------
+    #: (marker in the run script's output, status-bar text) in script order.
+    _POSTPROC_STAGES: tuple[tuple[str, str], ...] = (
+        ("post-processing started", "Post-processing results…"),
+        ("[1/3] s-parameters", "Post-processing 1/3: S-parameters (.s1p)…"),
+        ("[2/3] field slices", "Post-processing 2/3: field slices…"),
+        ("[3/3] nf2ff: transforming", "Post-processing 3/3: NF2FF 3D pattern…"),
+    )
+
+    def _feed_postproc_status(self, msg: str) -> None:
+        """Track the run script's post-processing steps in the status bar.
+
+        Between "FDTD.Run complete" and the process exit the window has
+        nothing new to show (results load at exit), which looked like a hang.
+        """
+        low = msg.lower()
+        if "[exit code" in low:
+            self._stop_postproc_status()
+            return
+        for marker, text in self._POSTPROC_STAGES:
+            if marker not in low:
+                continue
+            first = self._postproc_stage is None
+            self._postproc_stage = text
+            if first:
+                self._postproc_t0 = time.monotonic()
+                self._postproc_timer.start()
+                # The solver ETA no longer means anything.
+                self.lbl_eta.setVisible(False)
+                self._log(
+                    "Solver finished - now post-processing its output: "
+                    "S-parameters (.s1p), field slices and, if enabled, the "
+                    "NF2FF 3D antenna pattern. S-parameters are shown as "
+                    "soon as the .s1p is written; the Antenna Pattern tab "
+                    "is updated when NF2FF is done."
+                )
+            if marker.startswith("[3/3]"):
+                self._log(
+                    "NF2FF far-field transform running - this is the slowest "
+                    "step and can take several minutes. The 3D pattern "
+                    "appears in the Antenna Pattern tab when it finishes."
+                )
+            self._show_postproc_status()
+            break
+
+    def _load_early_sparams(self, msg: str) -> None:
+        """Show the run's .s1p the moment the script writes it.
+
+        Only for a single Run (``_early_sparams_run`` is set in ``_on_run``):
+        Run All Ports / sweeps write partial per-step files that are merged
+        later.  The exit handler still reloads and validates the result.
+        """
+        ctx = getattr(self, "_early_sparams_run", None)
+        if ctx is None:
+            return
+        work, run_started = ctx
+        low = msg.lower()
+        raw = msg[low.index("wrote touchstone:") + len("wrote touchstone:"):]
+        path = Path(raw.strip().splitlines()[0].strip().strip("'\""))
+        try:
+            fresh = path.stat().st_mtime >= run_started - 2.0
+            inside = path.resolve().is_relative_to(work.resolve())
+        except (OSError, ValueError):
+            return
+        if not (fresh and inside):
+            return
+        self._early_sparams_run = None  # the script logs the line twice
+        self.sparam_viewer.set_work_dir(work)
+        if not self.sparam_viewer.load_path(path, show_error=False):
+            self._log(
+                f"Could not show S-params yet: {self.sparam_viewer.last_load_error}"
+            )
+            return
+        if self.sparam_tab_index >= 0:
+            self.sparam_tabs.setCurrentIndex(self.sparam_tab_index)
+        self._log(
+            f"S-parameters shown in the S-Params tab ({path.name}); "
+            "post-processing continues - the 3D antenna pattern follows "
+            "when NF2FF is done."
+        )
+
+    def _show_postproc_status(self) -> None:
+        if self._postproc_stage is None:
+            return
+        text = self._postproc_stage
+        if self._postproc_t0 is not None:
+            secs = int(time.monotonic() - self._postproc_t0)
+            text = f"{text}  ({secs // 60}m {secs % 60:02d}s)" if secs >= 60 else f"{text}  ({secs}s)"
+        self.lbl_postproc.setText(text)
+        self.lbl_postproc.setVisible(True)
+
+    def _stop_postproc_status(self) -> None:
+        self._postproc_stage = None
+        self._postproc_t0 = None
+        self._postproc_timer.stop()
+        self.lbl_postproc.setText("")
+        self.lbl_postproc.setVisible(False)
+
     def _append_log_on_gui(self, msg: str) -> None:
         try:
             raw_msg = msg
@@ -3526,7 +3660,10 @@ class MainWindow(QMainWindow):
                 raw_msg.splitlines()[-1] if raw_msg else ""
             )
             self._feed_engine_progress(raw_msg)
+            self._feed_postproc_status(raw_msg)
             low = raw_msg.lower()
+            if "wrote touchstone:" in low:
+                self._load_early_sparams(raw_msg)
             # Refresh only AFTER export messages (not "simulation finished" — too early).
             if (
                 "wrote touchstone" in low
@@ -4133,7 +4270,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save simulator log",
-            str(self.settings.work_path() / "simulator_log.txt"),
+            str(self.settings.scratch_path() / "simulator_log.txt"),
             "Text (*.txt);;All (*.*)",
         )
         if not path:
@@ -4146,7 +4283,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save complete simulator log",
-            str(self.settings.work_path() / "simulator_log_full.txt"),
+            str(self.settings.scratch_path() / "simulator_log_full.txt"),
             "Text (*.txt);;All (*.*)",
         )
         if not path:
@@ -4983,7 +5120,12 @@ class MainWindow(QMainWindow):
             return False
         manifest = self._read_run_manifest(run)
         project_dir = self._project_work_dir()
-        label = f"{project_dir.name} / {run.name}"
+        try:
+            from app.postproc.result_identity import identity_label
+
+            label = identity_label(ref_path)
+        except Exception:  # noqa: BLE001
+            label = f"{project_dir.name} / {run.name}"
         meta = {
             "kind": "run",
             "run_id": run.name,
@@ -7079,8 +7221,10 @@ class MainWindow(QMainWindow):
         first free ``untitled*.fcsim.json`` instead.  Once the project has a
         real name/path, normal overwrite confirmation applies again.
         """
+        from app.models.project import project_file_stem
+
         work = self.settings.work_path()
-        name = str(self.project.name or "untitled").strip() or "untitled"
+        name = project_file_stem(str(self.project.name or "untitled")) or "untitled"
         if name.lower() == "untitled":
             candidate = work / "untitled.fcsim.json"
             if not candidate.exists():
@@ -7114,18 +7258,36 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        new_path = Path(path)
+        from app.models.project import normalized_project_path, project_file_stem
+
+        # "antenna.fcsim" typed in the dialog came back as
+        # "antenna.fcsim.fcsim.json": always <stem>.fcsim.json.
+        new_path = normalized_project_path(path)
+        if (
+            new_path != Path(path)
+            and new_path.exists()
+            and not (
+                self._current_file_path is not None
+                and self._same_path(new_path, self._current_file_path)
+            )
+        ):
+            # The dialog confirmed the name as typed, not this one.
+            answer = QMessageBox.question(
+                self,
+                "Save As",
+                f"'{new_path.name}' already exists. Replace it?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         if self._current_file_path is not None and self._same_path(
             new_path, self._current_file_path
         ):
             self._on_save()
             return
 
-        project_name = new_path.name
-        for suffix in (".fcsim.json", ".json"):
-            if project_name.endswith(suffix):
-                project_name = project_name[: -len(suffix)]
-                break
+        project_name = project_file_stem(new_path.name)
         new_root = new_path.parent / (project_name or "project")
         old_store = self._project_store()
         staged = self._staged_run_dir
@@ -11345,7 +11507,7 @@ class MainWindow(QMainWindow):
             from app.meshing.preview import save_mesh_preview
 
             preview = save_mesh_preview(
-                result.csx, self.settings.work_path() / "mesh_preview.png", "Mesh cells"
+                result.csx, self.settings.scratch_path() / "mesh_preview.png", "Mesh cells"
             )
             lines.append(f"Preview: {preview}")
         except Exception as e:  # noqa: BLE001
@@ -11785,6 +11947,9 @@ class MainWindow(QMainWindow):
         # loaded.  A failed run must not resurrect an old sparams/nf2ff file
         # from the reused project folder.
         run_started = time.time()
+        # Lets _append_log_on_gui show this run's .s1p as soon as the script
+        # writes it, instead of waiting for field slices / NF2FF to finish.
+        self._early_sparams_run = (Path(work), run_started)
         try:
             # _log is thread-safe (queue only) — do not pass Signal.emit
             self.runner.start(script, log_cb=self._log)
@@ -11808,6 +11973,7 @@ class MainWindow(QMainWindow):
                 if self.runner.is_running():
                     return
                 timer.stop()
+                self._early_sparams_run = None
                 exit_code = getattr(self.runner, "last_exit", None)
                 log_path = getattr(self.runner, "log_path", None)
                 self._run_step("openEMS finished — loading results")
@@ -14266,6 +14432,15 @@ class MainWindow(QMainWindow):
         form.addRow("Simulation Python", e_py)
         form.addRow("openEMS root", e_oe)
         form.addRow("Work dir", e_wd)
+        from app.paths import default_scratch_dir
+
+        e_sd = QLineEdit(getattr(self.settings, "scratch_dir", ""))
+        e_sd.setPlaceholderText(str(default_scratch_dir()))
+        e_sd.setToolTip(
+            "Folder for throwaway output: mesh preview PNG, AppCSXCAD view XML, "
+            "default location for saved logs.\nEmpty = the default shown, outside the work dir."
+        )
+        form.addRow("Scratch dir", e_sd)
         btn_check_env = QPushButton("Check simulation environment…")
         btn_check_env.setToolTip(
             "Import openEMS and CSXCAD with the selected Simulation Python and "
@@ -14455,6 +14630,11 @@ class MainWindow(QMainWindow):
         self.settings.simulation_python = e_py.text()
         self.settings.openems_root = e_oe.text()
         self.settings.work_dir = e_wd.text()
+        self.settings.scratch_dir = e_sd.text().strip()
+        try:
+            self.mesh_viewer.scratch_dir = self.settings.scratch_path()
+        except Exception as e:  # noqa: BLE001
+            self._log(f"Scratch dir: {e}")
         self.settings.default_port_type = cmb_ptype.currentText() or "lumped"
         self.settings.default_port_resistance = float(spn_pr.value())
         self.settings.default_port_excite = bool(chk_excite.isChecked())

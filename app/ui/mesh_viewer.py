@@ -549,6 +549,9 @@ class MeshGeometryViewer(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self.work_dir = Path(work_dir) if work_dir else None
+        #: throwaway output (AppCSXCAD hand-off XML); set by the main window from
+        #: AppSettings.scratch_path(), falls back to work_dir
+        self.scratch_dir: Path | None = None
         self.project_name = "Untitled"
         self._csx = None
         self._project = None  # app.models.project.Project | None
@@ -2276,6 +2279,7 @@ class MeshGeometryViewer(QWidget):
             dlg.resize(1600, 1000)
         lay = QVBoxLayout(dlg)
         host = MeshGeometryViewer(work_dir=self.work_dir, parent=dlg)
+        host.scratch_dir = self.scratch_dir
         host.set_project_name(self.project_name)
         host.set_project_context(
             project=self._project,
@@ -4247,8 +4251,8 @@ class MeshGeometryViewer(QWidget):
                 "Set the openEMS root in Settings, or export XML manually.",
             )
             return
-        work = self.work_dir or Path(".")
-        xml_path = work / "appcsxcad_view.xml"
+        work = self.scratch_dir or self.work_dir or Path(".")
+        xml_path = Path(work) / "appcsxcad_view.xml"
         try:
             export_csx_xml(self._csx, xml_path)
         except Exception as e:  # noqa: BLE001

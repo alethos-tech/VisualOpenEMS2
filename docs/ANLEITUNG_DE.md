@@ -166,6 +166,7 @@ zurück: alte Fortschrittsbalken, Laufzeit/ETA und Meldungen verschwinden.
 | Simulation Python | `c:\Python\WPy64-31150\python-3.11.5.amd64\python.exe` |
 | openEMS root | `c:\openEMS` |
 | Work dir | `C:\Users\istra\Documents\claude_ps\VisualOpenEMS\work` |
+| Scratch dir | leer = `%LOCALAPPDATA%\VisualOpenEMS\scratch` (Mesh-Preview-PNG, AppCSXCAD-View-XML, Vorgabe für gespeicherte Logs; bleibt aus dem Work dir heraus) |
 
 **MCP (KI-Steuerung, standardmäßig aus).** Der Settings-Dialog enthält die
 Gruppe *MCP (AI control)*:
@@ -1229,7 +1230,7 @@ liegt das Add-on unter `plugins/odbpp` neben der EXE.
 ## 6. Simulieren
 
 1. **Build Mesh**
-   - Prüfen: Mesh-Zellen, Ports, Preview (`mesh_preview.png`)
+   - Prüfen: Mesh-Zellen, Ports, Preview (`mesh_preview.png` im Scratch dir)
    - Viewer zeigt 3D-Geometrie
 2. **Run Simulation**
    - Log-Panel: openEMS läuft, max_timesteps, end_criteria

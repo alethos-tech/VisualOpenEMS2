@@ -1140,13 +1140,36 @@ class SParamViewer(QWidget):
                 return color
         return DATASET_COLORS[len(self.datasets) % len(DATASET_COLORS)]
 
+    def _dataset_identities(self) -> list:
+        """Project / run / date of every loaded file (cached per path)."""
+        from app.postproc.result_identity import result_identity
+
+        cache = self.__dict__.setdefault("_identity_cache", {})
+        out = []
+        for other in self.datasets:
+            key = str(other.path)
+            if key not in cache:
+                cache[key] = result_identity(other.path)
+            out.append(cache[key])
+        return out
+
     def _dataset_label(self, ds: SParamDataset) -> str:
-        stem = ds.path.stem
-        if sum(1 for other in self.datasets if other.path.stem == stem) > 1:
-            parent = ds.path.parent.name
-            if parent:
-                stem = f"{parent}/{stem}"
-        return stem
+        """``Project · 2026-12-14 17:28``: which simulation the file comes from."""
+        from app.postproc.result_identity import identity_labels
+
+        try:
+            index = next(i for i, other in enumerate(self.datasets) if other is ds)
+            return identity_labels(self._dataset_identities())[index]
+        except Exception:  # noqa: BLE001 - a label must never break the viewer
+            return ds.path.stem
+
+    def _dataset_tooltip(self, ds: SParamDataset) -> str:
+        from app.postproc.result_identity import result_identity
+
+        try:
+            return result_identity(ds.path).tooltip()
+        except Exception:  # noqa: BLE001
+            return str(ds.path)
 
     def _active_dataset(self) -> SParamDataset | None:
         if 0 <= self.active_dataset_index < len(self.datasets):
@@ -1366,7 +1389,7 @@ class SParamViewer(QWidget):
                 if ds.visible
                 else Qt.CheckState.Unchecked,
             )
-            file_item.setToolTip(1, str(ds.path))
+            file_item.setToolTip(1, self._dataset_tooltip(ds))
             pix = QPixmap(10, 10)
             pix.fill(QColor(ds.color))
             file_item.setIcon(1, QIcon(pix))
@@ -1858,6 +1881,19 @@ class SParamViewer(QWidget):
             name = self.reference_label or (
                 self.reference_path.name if self.reference_path else "reference"
             )
+            ident_tip = ""
+            if self.reference_path is not None:
+                # project · date of the run, also for references saved with
+                # an older "<folder> / <run id>" label
+                try:
+                    from app.postproc.result_identity import identity_label, result_identity
+
+                    ident = result_identity(self.reference_path)
+                    if ident.kind != "file":
+                        name = identity_label(self.reference_path)
+                    ident_tip = ident.tooltip()
+                except Exception:  # noqa: BLE001
+                    pass
             text = f"Ref: {name}"
             status = str(self.reference_meta.get("status") or "").strip()
             if status and status != "complete":
@@ -1867,7 +1903,7 @@ class SParamViewer(QWidget):
             map_summary = self._port_map_summary()
             if map_summary:
                 text += "  · mapped"
-            tooltip = str(self.reference_path) if self.reference_path else name
+            tooltip = ident_tip or (str(self.reference_path) if self.reference_path else name)
             tooltip += (
                 f"\n{ref.nports} port(s), {len(ref.f)} points"
                 f"\nZ0 {network_z0(ref):g} Ω"
